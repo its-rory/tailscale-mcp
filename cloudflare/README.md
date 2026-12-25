@@ -41,3 +41,5 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 授权确认兼容性：若浏览器没有返还 OAuth Provider 的额外事务 Cookie，Worker 使用 AES-GCM 加密的表单证明（最长 5 分钟、与已验签的完整 Access 应用 JWT 绑定），并将原库生成的绑定凭据传给 OAuth Provider 做事务验证。必须保持同一 Access 登录会话、匹配 Origin，库仍消费授权事务。部署另需独立 Worker Secret `CONSENT_SEAL_KEY`，生成 32 字节随机数的 64 位十六进制编码；不复用 introspection/Service Auth 密钥，无需传到 VPS。模拟测试覆盖缺失/篡改证明、跨登录会话、跨站 POST、不同 handle、重放，均拒绝；正确会话无浏览器 Cookie 时通过。真实 Cloudflare Access/ChatGPT 登录仍需验收。
 
 授权页使用 `Referrer-Policy: same-origin` 和明确的同源 `/authorize` POST action。普通 HTML 表单在 no-referrer 下可能生成 Origin:null；修正页面策略，而不是放宽 Origin 检查。跨源和 null Origin 仍拒绝。
+
+浏览器回调：CSP 的 form-action 除同源外仅允许已受回调检查保护的 https://chatgpt.com；POST 确认返回 303。Chromium 会对表单重定向应用 form-action，旧版仅 self 时能够消费授权事务但会在浏览器阻断 ChatGPT 回调。实际 Chromium 双回环来源测试（`python3 test-browser-csp.py`，需要 Playwright Chromium，可设 CHROMIUM_PATH）复现旧策略拦截并确认新策略完成回调。

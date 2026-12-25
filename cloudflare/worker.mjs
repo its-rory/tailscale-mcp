@@ -145,7 +145,10 @@ async function authorize(req,env,sys){
       // Referer on the cross-origin OAuth callback.
       c.headers.set("Referrer-Policy","same-origin");
       c.headers.set("Content-Type","text/html; charset=utf-8");c.headers.set("Cache-Control","no-store");
-      c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+      // Chromium/Safari may apply form-action to redirects too. The form
+      // itself posts only to /authorize; the only external return origin
+      // allowed is the same ChatGPT origin checked by redirectAllowed().
+      c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self' https://chatgpt.com; base-uri 'none'");
       const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
       return new Response(html,{headers:c.headers});
     }
@@ -162,7 +165,7 @@ async function authorize(req,env,sys){
     // needs the cookie/header context. Do not copy client cookies or tokens.
     const consentRequest=new Request(req.url,{method:"POST",headers:{"Cookie":binding,"Origin":env.ISSUER}});
     if(form.get("decision")!=="approve"){
-      const denied=await oauth.denyConsent(consentRequest,handle);return new Response(null,{status:302,headers:denied.headers});
+      const denied=await oauth.denyConsent(consentRequest,handle);denied.headers.set("Referrer-Policy","no-referrer");return new Response(null,{status:303,headers:denied.headers});
     }
     const level=form.get("level");if(level!=="1"&&level!=="5")return reply("Invalid level",400);
     const scope=level==="5"?SCOPES:["mcp:l1"];
@@ -172,7 +175,8 @@ async function authorize(req,env,sys){
     const c=await oauth.completeAuthorization({request:approved.request,userId:OWNER,scope,metadata:{},props:{userId:OWNER}});
     approved.headers.set("Location",c.redirectTo);
     approved.headers.set("Cache-Control","no-store");
-    return new Response(null,{status:302,headers:approved.headers});
+    approved.headers.set("Referrer-Policy","no-referrer");
+    return new Response(null,{status:303,headers:approved.headers});
   }catch(e){
     // Fixed safe diagnostic messages: never expose request parameters, codes, cookies,
     // tokens or exception details to the browser. Preserve the validated OAuth redirect.

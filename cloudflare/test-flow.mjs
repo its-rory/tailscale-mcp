@@ -26,7 +26,7 @@ for(const client of [cid]){
  const verifier=randomBytes(32).toString("base64url"), challenge=createHash("sha256").update(verifier).digest("base64url");
  const qs=new URLSearchParams({client_id:client,redirect_uri:clientDoc.redirect_uris[0],response_type:"code",scope:"mcp:l1",state:"state123",code_challenge:challenge,code_challenge_method:"S256",resource:issuer+"/mcp"});
  let r=await api("/authorize?"+qs,{headers:{"Cf-Access-Jwt-Assertion":jwt},redirect:"manual"});
- const html=await r.text(); console.log("GET",client.startsWith("http")?"CIMD":"DCR",r.status,html.slice(0,90));assert.equal(r.status,200);assert.equal(r.headers.get("referrer-policy"),"same-origin");assert.match(html,/<form method="post" action="\/authorize">/);
+ const html=await r.text(); console.log("GET",client.startsWith("http")?"CIMD":"DCR",r.status,html.slice(0,90));assert.equal(r.status,200);assert.equal(r.headers.get("referrer-policy"),"same-origin");assert.match(r.headers.get("content-security-policy"),/form-action 'self' https:\/\/chatgpt\.com;/);assert.match(html,/<form method="post" action="\/authorize">/);
  const handle=html.match(/name="handle" value="([^"]+)"/)?.[1];assert.ok(handle);
  const cookie=r.headers.get("set-cookie")?.split(";")[0];assert.ok(cookie);
  const proof=html.match(/name="proof" value="([^"]+)"/)?.[1];assert.ok(proof&&!proof.includes(cookie)&&!proof.includes(jwt));
@@ -39,7 +39,7 @@ for(const client of [cid]){
  rejected=await post(jwt,issuer,{proof,handle:"invalid-handle"});assert.equal(rejected.status,403);
  // Same validated Access session, valid sealed consent, no browser Cookie.
  r=await post(jwt,issuer,{proof});
- const loc=r.headers.get("location");console.log("POST",r.status,loc?"redirect":await r.text());assert.equal(r.status,302);
+ const loc=r.headers.get("location");console.log("POST",r.status,loc?"redirect":await r.text());assert.equal(r.status,303);
  const code=new URL(loc).searchParams.get("code");assert.ok(code);
  const replay=await post(jwt,issuer,{proof});assert.equal(replay.status,400);assert.match(await replay.text(),/^AUTH_CONSENT_EXPIRED/);
  r=await api("/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:client,redirect_uri:clientDoc.redirect_uris[0],grant_type:"authorization_code",code,code_verifier:verifier,resource:issuer+"/mcp"}).toString()});
