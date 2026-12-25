@@ -31,7 +31,9 @@ function authSystem(env) {
       issuer:env.ISSUER, resources:[resource], defaultResource:resource,
       scopesSupported:SCOPES, accessTokenTTL:600, refreshTokenTTL:86400,
       clientRegistrationEndpoint:"/oauth/register",
-      clientIdMetadataDocumentEnabled:true
+      // DCR-only: Cloudflare egress received HTTP 403 fetching ChatGPT's CIMD.
+      // Do not bypass metadata validation or hardcode a client document.
+      clientIdMetadataDocumentEnabled:false
     });
     const resourceServer=new OAuthResourceServer({
       resourceMetadata:{resource,authorization_servers:[env.ISSUER],resource_name:"VPS MCP"},
@@ -90,6 +92,8 @@ async function authorize(req,env,sys){
   let stage=req.method==="GET"?"request":"consent";
   try{
     if(req.method==="GET"){
+      const incomingClient=new URL(req.url).searchParams.get("client_id");
+      if(incomingClient?.startsWith("https://"))return reply("AUTH_DCR_REQUIRED: 此服务已改为动态客户端注册（DCR）。请移除之前未完成的 ChatGPT MCP 连接，重新添加并选择 DCR/OAuth 自动注册。",400);
       const ar=await oauth.parseAuthRequest(req);
       if(!redirectAllowed(ar.redirectUri)||ar.responseType!=="code"||ar.codeChallengeMethod!=="S256"||!ar.codeChallenge||ar.resource!==sys.resource)return reply("Only ChatGPT OAuth with S256 allowed",400);
       stage="consent-page";

@@ -4,7 +4,7 @@
 
 ## Cloudflare 侧
 
-- 创建独立 Worker 与 KV namespace；用 `npm ci && npm run build` 生成 `worker.bundle.mjs`。使用模块 Worker 部署，启用 `nodejs_compat` 和 `global_fetch_strictly_public`（后者用于 OAuth CIMD）。为 Worker 指定独立 HTTPS 自定义域名；禁用 workers.dev 与预览 URL。
+- 创建独立 Worker 与 KV namespace；用 `npm ci && npm run build` 生成 `worker.bundle.mjs`。使用模块 Worker 部署，启用 `nodejs_compat` 和 `global_fetch_strictly_public`（保留严格公网 fetch 限制）。为 Worker 指定独立 HTTPS 自定义域名；禁用 workers.dev 与预览 URL。
 - 公共变量：`ISSUER`（Worker HTTPS origin，不带 /mcp）、`ORIGIN`（独立 Tunnel origin，不带 /mcp）、`ACCESS_ISSUER`（Cloudflare Access team HTTPS issuer）、`ACCESS_AUD`（仅 /authorize 登录应用 audience tag）、`OWNER_EMAIL`（唯一允许的邮箱）、`ENABLED=yes`。KV 绑定名 `OAUTH_KV`。
 - Zero Trust Access：只保护 Worker 自定义域名的精确 `/authorize` 路径，且只允许个人指定邮箱；登录由 Access 执行。不能将 MCP discovery 或 token endpoint 一并交互式保护。Worker 还独立校验 Access 的 RS256 JWT issuer、audience、exp 和邮箱。
 - 创建独立 Tunnel，origin ingress 指向 `http://127.0.0.1:18787`（默认，可指定其它未占用回环端口）；设置 httpHostHeader 为该 origin 主机名，启用 Access JWT 校验（required=true、正确 teamName、origin app audience）。最后一条 ingress 必须为 http_status:404。为 ingress hostname 配置代理 CNAME 指向 Tunnel。
@@ -34,4 +34,6 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 
 `npm ci && npm test`。Miniflare 测试拒绝无凭据请求、失活配置、错误 introspection 凭据、伪造 Bearer、未登录授权，发现元数据及动态注册。尚未在真实 VPS 模拟 root 任务，也未完成实际 ChatGPT OAuth 登录；真实环境需验收。
 
-模拟 Access JWT/JWKS 后，新增完整 DCR/CIMD 授权链路测试：授权页面、浏览器 Cookie 绑定、L5 明确授权、PKCE 交换、introspection、受保护资源转发；校验缺失/未知客户端参数和缺失授权 Cookie 时拒绝。不使用真实账户密钥。线上授权失败返回固定 AUTH_ 诊断代码，不公开原始异常、token 或 OAuth 请求内容。
+模拟 Access JWT/JWKS 后，新增完整 DCR 授权链路测试：授权页面、浏览器 Cookie 绑定、L5 明确授权、PKCE 交换、introspection、受保护资源转发；校验缺失/未知客户端参数和缺失授权 Cookie 时拒绝。不使用真实账户密钥。线上授权失败返回固定 AUTH_ 诊断代码，不公开原始异常、token 或 OAuth 请求内容。
+
+部署端当前使用 **DCR（动态客户端注册）**，不再声明 CIMD 客户端元数据文档支持：生产 Cloudflare 出站读取 ChatGPT CIMD 时曾返回 HTTP 403。此前使用 CIMD 的未完成连接需要移除后重建。OAuth、Access JWT、PKCE S256、回调白名单和网关 introspection 均不变；不通过伪造或绕过 CIMD 校验来处理失败。

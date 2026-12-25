@@ -14,9 +14,14 @@ let error=await api("/authorize",{headers:{"Cf-Access-Jwt-Assertion":jwt}});
 assert.equal(error.status,400);assert.match(await error.text(),/^AUTH_PARAMETERS_MISSING/);
 error=await api("/authorize?client_id=unregistered-probe",{headers:{"Cf-Access-Jwt-Assertion":jwt}});
 assert.equal(error.status,400);assert.match(await error.text(),/^AUTH_CLIENT_UNKNOWN/);
+let metadata=await (await api("/.well-known/oauth-authorization-server")).json();
+assert.ok(!metadata.client_id_metadata_document_supported);
+assert.equal(metadata.registration_endpoint,issuer+"/oauth/register");
+error=await api("/authorize?client_id="+encodeURIComponent(clientDoc.client_id),{headers:{"Cf-Access-Jwt-Assertion":jwt}});
+assert.equal(error.status,400);assert.match(await error.text(),/^AUTH_DCR_REQUIRED/);
 const rr=await api("/oauth/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({client_name:"ChatGPT Test",redirect_uris:[clientDoc.redirect_uris[0]],grant_types:["authorization_code","refresh_token"],response_types:["code"],token_endpoint_auth_method:"none"})});
 assert.equal(rr.status,201);const cid=(await rr.json()).client_id;
-for(const client of [cid,clientDoc.client_id]){
+for(const client of [cid]){
  const verifier=randomBytes(32).toString("base64url"), challenge=createHash("sha256").update(verifier).digest("base64url");
  const qs=new URLSearchParams({client_id:client,redirect_uri:clientDoc.redirect_uris[0],response_type:"code",scope:"mcp:l1",state:"state123",code_challenge:challenge,code_challenge_method:"S256",resource:issuer+"/mcp"});
  let r=await api("/authorize?"+qs,{headers:{"Cf-Access-Jwt-Assertion":jwt},redirect:"manual"});
