@@ -1,0 +1,22 @@
+{
+  "name": "tailscale-mcp-cloudflare",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build": "esbuild worker.mjs --bundle --minify --format=esm --platform=browser --target=es2022 --external:cloudflare:workers --outfile=worker.bundle.mjs",
+    "test": "npm run build && node test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "esbuild": "0.28.2",
+    "jose": "6.3.1"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0"
+  },
+  "private": true
+}

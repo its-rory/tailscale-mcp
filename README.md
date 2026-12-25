@@ -139,3 +139,7 @@ bash install.sh --help
 - [完整部署及安全说明](docs/DEPLOYMENT.md)
 - [快速安装说明](docs/QUICKSTART.md)
 - [许可证（MIT）](LICENSE)
+
+## Cloudflare Worker 接入（可选）
+
+已安装 v2.3 的网关可通过独立 Cloudflare Worker OAuth + Access + Tunnel 接入 ChatGPT 自定义 MCP。见 [Cloudflare 接入说明](cloudflare/README.md)。现有安装器与权限模型不变，不开放匿名 Root 接口。

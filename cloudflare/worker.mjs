@@ -1,0 +1,148 @@
+import { OAuthAuthorizationServer, OAuthResourceServer, AuthorizationError, insufficientScope } from "@cloudflare/workers-oauth-provider";
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+const SCOPES = ["mcp:l1","mcp:l2","mcp:l3","mcp:l4","mcp:l5"];
+const OWNER = "vps-owner";
+const CLIENT_ID = "vps-gateway";
+const escape = (x) => String(x).replace(/[&<>"']/g, c => "&#"+c.charCodeAt(0)+";");
+const reply = (message,status=400,headers={}) => new Response(message,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8",...headers}});
+const json = (value,status=200) => new Response(JSON.stringify(value),{status,headers:{"Cache-Control":"no-store","Content-Type":"application/json"}});
+const validSecret = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+function ctEqual(a,b) {
+  if(typeof a !== "string" || typeof b !== "string" || a.length !== b.length || a.length > 1024) return false;
+  let n=0; for(let i=0;i<a.length;i++) n |= a.charCodeAt(i)^b.charCodeAt(i);
+  return n===0;
+}
+function redirectAllowed(uri) {
+  try {
+    const u=new URL(uri);
+    return u.origin==="https://chatgpt.com" && !u.username && !u.password && !u.hash && !u.search &&
+      (u.pathname==="/connector_platform_oauth_redirect" || /^\/connector\/oauth\/[A-Za-z0-9_-]{1,200}$/.test(u.pathname));
+  } catch {return false;}
+}
+function ready(env) {
+  return env.ENABLED==="yes" && validSecret(env.INTROSPECTION_SECRET) && !!env.CF_ACCESS_CLIENT_ID && !!env.CF_ACCESS_CLIENT_SECRET;
+}
+let cached;
+function authSystem(env) {
+  if(!cached || cached.issuer!==env.ISSUER) {
+    const resource=env.ISSUER+"/mcp";
+    const authorization = new OAuthAuthorizationServer({
+      issuer:env.ISSUER, resources:[resource], defaultResource:resource,
+      scopesSupported:SCOPES, accessTokenTTL:600, refreshTokenTTL:86400,
+      clientRegistrationEndpoint:"/oauth/register",
+      clientIdMetadataDocumentEnabled:true
+    });
+    const resourceServer=new OAuthResourceServer({
+      resourceMetadata:{resource,authorization_servers:[env.ISSUER],resource_name:"VPS MCP"},
+      requiredScopes:["mcp:l1"],
+      validateToken:(e)=>(r,t)=>authorization.validateToken(r,t,e),
+      handler:{fetch:async(req,e,ctx)=>{
+        if(!ready(e)) return reply("Gateway not activated",503);
+        if(ctx.auth.userId!==OWNER || ctx.props?.userId!==OWNER) return reply("Forbidden",403);
+        if(!ctx.auth.scope.includes("mcp:l1")) return insufficientScope(ctx.auth,["mcp:l1"]);
+        const u=new URL(req.url);
+        if(u.pathname!=="/mcp" || u.search || !["GET","POST","DELETE"].includes(req.method)) return reply("Not found",404);
+        const headers=new Headers();
+        for(const key of ["content-type","accept","mcp-protocol-version","mcp-session-id","last-event-id"]){
+          const v=req.headers.get(key); if(v) headers.set(key,v);
+        }
+        headers.set("Authorization","Bearer "+ctx.auth.token);
+        headers.set("CF-Access-Client-Id",e.CF_ACCESS_CLIENT_ID);
+        headers.set("CF-Access-Client-Secret",e.CF_ACCESS_CLIENT_SECRET);
+        let body;
+        if(req.method==="POST"){
+          const stream=req.body?.getReader(); if(!stream) return reply("Missing body",400);
+          let parts=[],size=0;
+          try {while(true){const {value,done}=await stream.read();if(done)break;size+=value.length;if(size>262144){await stream.cancel();return reply("Request too large",413);}parts.push(value);}}
+          catch{return reply("Invalid body",400);}
+          body=new Uint8Array(size);let offset=0;for(const p of parts){body.set(p,offset);offset+=p.length;}
+        }
+        try{
+          const out=await fetch(e.ORIGIN+"/mcp",{method:req.method,headers,body,redirect:"manual",cache:"no-store"});
+          if(out.status>=300&&out.status<400)return reply("Origin unavailable",502);
+          const h=new Headers({"Cache-Control":"no-store"});
+          for(const k of ["content-type","mcp-session-id","mcp-protocol-version","www-authenticate","retry-after"]){const v=out.headers.get(k);if(v)h.set(k,v);}
+          return new Response(out.body,{status:out.status,headers:h});
+        }catch{return reply("Origin unavailable",502);}
+      }}
+    });
+    cached={issuer:env.ISSUER,resource,authorization,resourceServer};
+  }
+  return cached;
+}
+let jwks, jwksIssuer;
+async function identity(req,env){
+  try{
+    const token=req.headers.get("Cf-Access-Jwt-Assertion");
+    if(!token||!env.ACCESS_AUD||!env.ACCESS_ISSUER||!env.OWNER_EMAIL)return false;
+    if(!jwks||jwksIssuer!==env.ACCESS_ISSUER){
+      jwks=createRemoteJWKSet(new URL(env.ACCESS_ISSUER+"/cdn-cgi/access/certs"));jwksIssuer=env.ACCESS_ISSUER;
+    }
+    const {payload}=await jwtVerify(token,jwks,{issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUD,algorithms:["RS256"],requiredClaims:["exp","iat","sub","email"]});
+    return typeof payload.email==="string"&&payload.email.toLowerCase()===env.OWNER_EMAIL.toLowerCase();
+  }catch{return false;}
+}
+async function authorize(req,env,sys){
+  if(!ready(env))return reply("Gateway not activated",503);
+  if(!await identity(req,env))return reply("Cloudflare Access login required",403);
+  const oauth=sys.authorization.getOAuthApi(env);
+  try{
+    if(req.method==="GET"){
+      const ar=await oauth.parseAuthRequest(req);
+      if(!redirectAllowed(ar.redirectUri)||ar.responseType!=="code"||ar.codeChallengeMethod!=="S256"||!ar.codeChallenge||ar.resource!==sys.resource)return reply("Only ChatGPT OAuth with S256 allowed",400);
+      const d=await oauth.describeConsent(ar);
+      const c=await oauth.beginConsent(ar);
+      c.headers.set("Content-Type","text/html; charset=utf-8");c.headers.set("Cache-Control","no-store");
+      c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
+      return new Response(html,{headers:c.headers});
+    }
+    if(req.method!=="POST")return reply("Method not allowed",405);
+    if(req.headers.get("Origin")!==env.ISSUER)return reply("Invalid origin",403);
+    if(!(req.headers.get("Content-Type")||"").startsWith("application/x-www-form-urlencoded"))return reply("Invalid form",400);
+    const form=await req.formData(),handle=form.get("handle");
+    if(typeof handle!=="string"||handle.length>512)return reply("Invalid authorization",400);
+    if(form.get("decision")!=="approve"){
+      const denied=await oauth.denyConsent(req,handle);return new Response(null,{status:302,headers:denied.headers});
+    }
+    const level=form.get("level");if(level!=="1"&&level!=="5")return reply("Invalid level",400);
+    const scope=level==="5"?SCOPES:["mcp:l1"];
+    const approved=await oauth.approveConsent(req,handle,{scope});
+    if(!redirectAllowed(approved.request.redirectUri)||approved.request.codeChallengeMethod!=="S256"||approved.request.resource!==sys.resource)return reply("Invalid authorization",400);
+    const c=await oauth.completeAuthorization({request:approved.request,userId:OWNER,scope,metadata:{},props:{userId:OWNER}});
+    approved.headers.set("Location",c.redirectTo);
+    approved.headers.set("Cache-Control","no-store");
+    return new Response(null,{status:302,headers:approved.headers});
+  }catch(e){if(e instanceof AuthorizationError&&e.redirectTo&&redirectAllowed(new URL(e.redirectTo).origin+new URL(e.redirectTo).pathname))return Response.redirect(e.redirectTo,302);return reply("Authorization failed; restart sign-in",400);}
+}
+async function introspect(req,env,sys){
+  if(!ready(env))return reply("Gateway not activated",503);
+  if(req.method!=="POST")return reply("Method not allowed",405);
+  let auth="";try{auth=atob((req.headers.get("Authorization")||"").replace(/^Basic /,""));}catch{}
+  if(!ctEqual(auth,CLIENT_ID+":"+env.INTROSPECTION_SECRET))return reply("Unauthorized",401);
+  try{
+    if(!(req.headers.get("Content-Type")||"").startsWith("application/x-www-form-urlencoded"))return json({active:false},400);
+    const body=await req.text();if(body.length>20000)return json({active:false},400);
+    const token=new URLSearchParams(body).get("token");
+    if(!token||token.length>16384)return json({active:false});
+    const v=await sys.authorization.validateToken(sys.resource,token,env);
+    if(!v||v.userId!==OWNER||v.props?.userId!==OWNER||!v.scope.includes("mcp:l1"))return json({active:false});
+    return json({active:true,iss:env.ISSUER,aud:sys.resource,sub:v.userId,client_id:v.clientId,exp:v.expiresAt,scope:v.scope.filter(s=>SCOPES.includes(s)).join(" "),token_type:"Bearer",token_use:"access"});
+  }catch{return json({active:false},503);}
+}
+export default {async fetch(req,env,ctx){
+  const u=new URL(req.url);
+  if(u.origin!==env.ISSUER)return reply("Not found",404);
+  try{
+    const sys=authSystem(env);
+    if(u.pathname==="/authorize")return authorize(req,env,sys);
+    if(u.pathname==="/oauth/introspect")return introspect(req,env,sys);
+    if(u.pathname==="/mcp"||u.pathname.startsWith("/.well-known/oauth-protected-resource"))return sys.resourceServer.fetch(req,env,ctx);
+    if(u.pathname==="/oauth/token"||u.pathname==="/oauth/register"){
+      if(!ready(env))return reply("Gateway not activated",503);
+    }
+    return sys.authorization.fetch(req,env,ctx);
+  }catch{return reply("Unavailable",503);}
+}};
+export { redirectAllowed, validSecret, ctEqual };

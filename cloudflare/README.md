@@ -1,0 +1,35 @@
+# Cloudflare Worker 接入（既有 v2.3 网关）
+
+独立 Worker 使用 Cloudflare 官方 Workers OAuth Provider 1.5.0 及 jose 进行身份和令牌验证。它通过独立 Cloudflare Tunnel 将 MCP 转发到现有网关的回环 HTTP 端口，网关继续使用自己的 OAuth introspection 和逐角色检查。不需要 OpenAI Secure MCP Tunnel。与其直接公开 VPS 或转换 stdio 为无认证接口，不增加公网监听。部署者必须完成下列前置配置，不能只部署一段代理代码。
+
+## Cloudflare 侧
+
+- 创建独立 Worker 与 KV namespace；用 `npm ci && npm run build` 生成 `worker.bundle.mjs`。使用模块 Worker 部署，启用 `nodejs_compat` 和 `global_fetch_strictly_public`（后者用于 OAuth CIMD）。为 Worker 指定独立 HTTPS 自定义域名；禁用 workers.dev 与预览 URL。
+- 公共变量：`ISSUER`（Worker HTTPS origin，不带 /mcp）、`ORIGIN`（独立 Tunnel origin，不带 /mcp）、`ACCESS_ISSUER`（Cloudflare Access team HTTPS issuer）、`ACCESS_AUD`（仅 /authorize 登录应用 audience tag）、`OWNER_EMAIL`（唯一允许的邮箱）、`ENABLED=yes`。KV 绑定名 `OAUTH_KV`。
+- Zero Trust Access：只保护 Worker 自定义域名的精确 `/authorize` 路径，且只允许个人指定邮箱；登录由 Access 执行。不能将 MCP discovery 或 token endpoint 一并交互式保护。Worker 还独立校验 Access 的 RS256 JWT issuer、audience、exp 和邮箱。
+- 创建独立 Tunnel，origin ingress 指向 `http://127.0.0.1:8787`；设置 httpHostHeader 为该 origin 主机名，启用 Access JWT 校验（required=true、正确 teamName、origin app audience）。最后一条 ingress 必须为 http_status:404。为 ingress hostname 配置代理 CNAME 指向 Tunnel。
+- 独立 origin Access 应用只允许这一个 Worker 的 Service Auth token（不要设 Bypass 或 Anyone），将 client ID / secret 分别加为 Worker Secrets `CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`。不得写入代码或 Git。
+- 暂时不设置 `INTROSPECTION_SECRET`；未配置时授权、注册、introspection 都拒绝请求。VPS 向导生成该共享 secret，用户只在 Worker Secrets 界面填入。不得写入 Git 或转发到聊天。
+- 使用官方包版本锁；不复用其它 MCP 的凭据、KV、Access 应用或 Tunnel。
+
+## VPS 侧
+
+本脚本仅用于已经通过 v2.3 安装向导完成配置的 Debian/Ubuntu 网关。需要已有 cloudflared 2025.4.0+（[官方安装指南](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/)），systemd 及可访问 Worker 的出站 HTTPS。先查看脚本再执行：
+
+```bash
+sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.example.com
+```
+
+向导要求确认 OAuth 权限上限，最多是现有 private 配置的上限；选择 5 需明确输入 ENABLE ROOT。生成随机的独立 introspection secret，将它保存为 Worker Secret，先验收正确和错误的认证请求，再输入新 Tunnel token（隐藏输入）。不要复制 token 到聊天、公开仓库或命令行参数。
+
+向导创建独立的 `cloudflare-gateway.json` 和两个 systemd unit（`tailscale-mcp-cloudflare.service` / `tailscale-mcp-cloudflared.service`）；既有 gateway.json、SSH、Tailscale 不修改。启动时检查 MCP 仅监听 127.0.0.1:8787 且匿名请求返回 401；如果启动失败会清理本次新增的本地配置，不会删除原安装。Worker Secret 需在 Cloudflare 侧自行清理或轮换。Tunnel token 存储 root-only，通过 systemd LoadCredential 读取。
+
+## ChatGPT
+
+插件 → 添加自定义 MCP：填 HTTPS Worker origin + /mcp，选 OAuth。OAuth 授权通过 Access 邮箱登录和授权页面；仅接受 ChatGPT 文档所列 HTTPS 回调，PKCE S256。选择 L1 或明确授予 L1–L5；有效权限仍由 gateway.json 的独立 OAuth 角色决定。L5 在项目内部无逐次审批，但 ChatGPT 客户端自身可能有确认措施。Access 邮箱验证不是独立 MFA，保护好邮箱账号，使用强 MFA。OAuth access token 为 10 分钟，refresh grant 最长 24 小时；KV 撤销存在传播延迟。生产端点建议先 L1 测试 list_servers 和 server_health，实际 OAuth 登录、SSH 目标和 root 运维需本人验收。
+
+关闭入口：停两个新增服务（保留原安装），Cloudflare 禁用 Worker / 删除路由及 Access Service Token、轮换 Tunnel token，撤销对应 OAuth grants；L5 完整 root 可修改任何系统文件，禁用不撤回已提交操作。若凭据泄露，按 root 凭据泄漏处置。
+
+## 测试
+
+`npm ci && npm test`。Miniflare 测试拒绝无凭据请求、失活配置、错误 introspection 凭据、伪造 Bearer、未登录授权，发现元数据及动态注册。尚未在真实 VPS 模拟 root 任务，也未完成实际 ChatGPT OAuth 登录；真实环境需验收。
