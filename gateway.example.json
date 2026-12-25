@@ -1,0 +1,14 @@
+{
+  "targets": {
+    "vps-1": {
+      "address": "100.64.0.1",
+      "port": 22,
+      "keys": {"1": "/var/lib/mcp2-gateway/.ssh/vps-1-l1"}
+    }
+  },
+  "known_hosts": "/etc/tailscale-mcp-v2/known_hosts",
+  "audit_file": "/var/lib/mcp2-gateway/audit/gateway.log",
+  "private": {"max_level": 1, "targets": ["vps-1"]},
+  "oauth_subjects": {},
+  "oauth": null
+}

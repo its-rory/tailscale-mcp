@@ -1,0 +1,8 @@
+{
+  "issuer": "https://idp.example.com",
+  "resource": "https://mcp.example.com/mcp",
+  "introspection_url": "https://idp.example.com/oauth/introspect",
+  "introspection_client_id": "resource-server-client-id",
+  "secret_file": "/etc/tailscale-mcp-v2/introspection-secret",
+  "allowed_hosts": ["mcp.example.com"]
+}

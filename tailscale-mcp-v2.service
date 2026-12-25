@@ -1,0 +1,23 @@
+[Unit]
+Description=Tailscale MCP v2 private tunnel
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+User=mcp2-gateway
+Group=mcp2-gateway
+WorkingDirectory=/var/lib/mcp2-gateway
+Environment=HOME=/var/lib/mcp2-gateway
+LoadCredential=tunnel-api-key:/etc/tailscale-mcp-v2/tunnel-api-key
+ExecStart=/opt/tailscale-mcp-v2/run-tunnel.sh
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mcp2-gateway
+
+[Install]
+WantedBy=multi-user.target

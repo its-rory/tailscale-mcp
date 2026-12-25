@@ -1,0 +1,8 @@
+{
+  "services": [],
+  "containers": [],
+  "packages": [],
+  "timezones": [],
+  "allow_reboot": false,
+  "allow_root_exec_without_approval": false
+}

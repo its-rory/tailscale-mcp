@@ -1,0 +1,10 @@
+/var/lib/mcp2-gateway/audit/gateway.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    su mcp2-gateway mcp2-gateway
+    create 0600 mcp2-gateway mcp2-gateway
+}

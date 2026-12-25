@@ -1,0 +1,27 @@
+# 不得提交运行时配置、密钥和敏感记录
+.env
+.env.*
+*.pem
+*.key
+*.pub
+id_rsa*
+id_ed25519*
+known_hosts*
+authorized_keys*
+gateway.json
+target-policy.json
+oauth.json
+deployment-pending.json
+tunnel-api-key
+introspection-secret
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.log
+root_scripts/
+.ssh/
+__pycache__/
+*.py[cod]
+.venv/
+venv/

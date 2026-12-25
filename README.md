@@ -1,1 +1,122 @@
-# tailscale-mcp
+# Tailscale MCP — Linux VPS 远程运维工具
+
+通过 Tailscale 私网将 ChatGPT 等 MCP 客户端连接到自己的 Linux 服务器。使用独立网关、SSH 角色密钥和五级权限管理，支持监控、文件操作、受控运维与完整 root 命令执行。
+
+**当前版本：v2.2（开发预览）**。已通过本地自动化测试，尚未完成真实 VPS 端到端验收。
+
+## 架构
+
+```mermaid
+flowchart LR
+    A[ChatGPT / MCP 客户端] -->|Secure MCP Tunnel| B[MCP 网关]
+    B -->|Tailscale 私网 + OpenSSH| C[目标 VPS 1]
+    B -->|Tailscale 私网 + OpenSSH| D[目标 VPS 2]
+```
+
+默认通过 Secure MCP Tunnel 私有接入，不自动开放公网 MCP 服务；也不改变已有 SSH、防火墙或 Tailscale 网络策略。网关可以配置多个目标，首次安装向导配置一台目标服务器。
+
+## 五级权限
+
+| 等级 | 功能 | 逐条审批 |
+|---|---|---|
+| L1 | 系统状态、CPU 负载、内存、磁盘、服务状态 | 否 |
+| L2 | 隔离工作区文件读写、Git 与固定开发任务 | 否 |
+| L3 | 允许列表中的服务重启、容器重启、软件安装 | 是 |
+| L4 | 允许列表中的系统管理、时区设置、重启 | 是 |
+| L5 | 真实 UID 0 / GID 0，无命令白名单的 root Bash 执行 | **否** |
+
+L5 默认关闭。管理员首次安装时可选择 L5 并显式启用，此后不再需要本项目内的逐条审批。L5 能执行与 root 权限相同的系统操作（包括修改、删除系统文件和修改本 MCP），没有交互式 SSH 终端。ChatGPT 客户端自身的工具调用确认仍可能存在。
+
+## 快速部署
+
+### 前置条件
+
+- 两台独立的 Debian / Ubuntu Linux：一台网关、一台目标 VPS；Python 3.11+、systemd。
+- 两台机器提前加入同一 Tailscale 网络；目标使用普通 OpenSSH 服务，保留独立的管理登录。
+- 仅授权可信网关访问目标 SSH 端口，检查 Tailscale grants/ACL 与既有防火墙规则。
+- ChatGPT 工作区需支持自定义 MCP 和 Secure MCP Tunnel。官方接入须在 OpenAI Platform 授权。
+
+### 下载一键安装脚本
+
+在网关与目标服务器分别执行：
+
+```bash
+curl -fL https://raw.githubusercontent.com/its-rory/tailscale-mcp/main/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/its-rory/tailscale-mcp/main/SHA256SUMS -o SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+脚本自包含项目源码；安装前审查代码并核验 SHA-256。生产部署优先使用经过审查的固定 Git commit，而非可随时更新的 main。校验和仅验证文件一致性，不能单独证明发布者可信。不要直接以 curl | bash 运行 root 安装脚本。
+
+### 1. 安装网关
+
+```bash
+sudo bash install.sh gateway
+```
+
+输入目标名称与最高权限（1–5）。选择 L5 时明确输入 `ENABLE ROOT`。脚本生成各角色的独立密钥，并输出只包含公钥及连接信息的 JSON。私钥留在网关。
+
+### 2. 安装目标 VPS
+
+```bash
+sudo bash install.sh target
+```
+
+粘贴从可信网关终端取得的 JSON，填写实际普通 SSH 端口。安装 L5 时需要一次性确认开启完整 root。脚本输出目标主机的公钥及连接信息 JSON。
+
+### 3. 连接验证
+
+返回网关：
+
+```bash
+sudo bash install.sh connect
+```
+
+粘贴从可信目标终端获得的 JSON。向导验证 SSH 主机密钥、L1 监控和 L1 越权拒绝，然后生成网关配置。L1 成功不代表全部角色实测成功，接入 AI 前逐级验收；L3/L4 资源允许列表默认为空。
+
+### 4. 接入 ChatGPT
+
+在 OpenAI Platform 创建 Secure MCP Tunnel，安装官方 `tunnel-client`，将以下命令作为 MCP stdio server：
+
+```bash
+/opt/tailscale-mcp-v2/venv/bin/python /opt/tailscale-mcp-v2/gateway.py
+```
+
+以 [Secure MCP Tunnel 官方文档](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) 为准。安装向导不代为创建账号、API key、隧道或设置 Tailscale ACL。详细操作、后台服务和可选 OAuth 接入参见 [完整部署文档](docs/DEPLOYMENT.md)。
+
+## 安全说明
+
+**公开源码不等于公开服务器权限。** 本仓库仅发布程序和示例配置；实际 SSH 密钥、API key、Tailscale auth key、服务器清单、known_hosts、授权策略、审计数据库均留在部署环境，不应提交到 GitHub。公开源码便于审查，也可能使攻击者更容易研究缺陷；项目没有经过独立渗透测试。
+
+- 在 Tailscale 中限制访问源与目标端口。不要直接开放公网 MCP 或通过 Funnel 暴露 root 接口。
+- 使用独立网关，按照实际需要发放权限；L5 密钥不得与低级角色复用。
+- L5 等同于完整 root。一旦已授权 L5 的网关、凭据或 AI 客户端被控制，目标主机可能完全失陷。**审计不是隔离，root 可以篡改日志。** 不可信的客户端不能授予 L5。
+- 保护 GitHub 账号、开启双重认证（2FA），核验固定提交和安装脚本哈希，避免自动执行未经审查的更新。
+- 如果凭据误提交，即使删除文件或改为私有仓库，也不能视为已保密，应立即撤销并轮换。
+- 如需禁止 L5 新任务，在目标配置中将 `allow_root_exec_without_approval` 改为 `false`，同时撤销对应 SSH 授权和网关配置。已执行的 root 操作不自动回滚。
+
+更多安全配置及撤销步骤见 [完整部署文档](docs/DEPLOYMENT.md)。
+
+## 使用示例
+
+- 查询 VPS 磁盘空间、内存、运行状态：L1。
+- 阅读及修改隔离开发目录中的文件：L2。
+- 提出并审批 nginx 服务重启：L3。
+- 审批系统重启：L4。
+- L5：调用 `run_root_command` 提交 `id -u`，用 `root_command_status` 查看真实结果。实际输出 0 才证明以 UID 0 执行。任务提交成功不等于命令执行成功。
+
+## 开发与测试
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 -m unittest discover -s tests -v
+python3 build-installer.py
+bash -n install.sh
+bash install.sh --help
+```
+
+当前包含 39 项本地自动化测试；真实 OpenSSH、sudo、systemd、Bubblewrap、OAuth IdP 与 ChatGPT Tunnel 联调仍待验收。初次部署在独立测试 VPS 上，已有版本升级请按完整文档处理，不自动覆盖既有安装。
+
+- [完整部署及安全说明](docs/DEPLOYMENT.md)
+- [快速安装说明](docs/QUICKSTART.md)
+- [许可证（MIT）](LICENSE)
