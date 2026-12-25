@@ -24,9 +24,9 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 
 向导验证已发布 v2.3 的 gateway.py 完整性后，仅为 Cloudflare 生成独立的 `gateway-cloudflare.py`（改变监听端口）、`cloudflare-gateway.json` 和两个 systemd unit（`tailscale-mcp-cloudflare.service` / `tailscale-mcp-cloudflared.service`）；既有 gateway.json、SSH、Tailscale 不修改。启动时检查 MCP 仅监听 127.0.0.1:18787（或指定的端口）且匿名请求返回 401；如果启动失败会清理本次新增的本地配置，不会删除原安装。Worker Secret 需在 Cloudflare 侧自行清理或轮换。Tunnel token 存储 root-only，通过 systemd LoadCredential 读取。
 
-## ChatGPT
+## MCP 客户端（ChatGPT、其他兼容 Agent）
 
-插件 → 添加自定义 MCP：填 HTTPS Worker origin + /mcp，选 OAuth。OAuth 授权通过 Access 邮箱登录和授权页面；仅接受 ChatGPT 文档所列 HTTPS 回调，PKCE S256。选择 L1 或明确授予 L1–L5；有效权限仍由 gateway.json 的独立 OAuth 角色决定。L5 在项目内部无逐次审批，但 ChatGPT 客户端自身可能有确认措施。Access 邮箱验证不是独立 MFA，保护好邮箱账号，使用强 MFA。OAuth access token 为 10 分钟，refresh grant 最长 24 小时；KV 撤销存在传播延迟。生产端点建议先 L1 测试 list_servers 和 server_health，实际 OAuth 登录、SSH 目标和 root 运维需本人验收。
+在客户端添加远程 MCP：填 HTTPS Worker origin + /mcp，选择 OAuth（DCR 动态客户端注册）。OAuth 授权通过 Access 邮箱登录和授权页面。允许注册客户端的 HTTPS 或 HTTP 回环回调地址（由 OAuth Provider 匹配注册信息），强制授权码模式、PKCE S256 和资源受众匹配。动态注册不验证客户端身份；授权前检查回调地址，仅授权信任的客户端。选择 L1 或明确授予 L1–L5；有效权限仍由 gateway.json 的独立 OAuth 角色决定。L5 在项目内部无逐次审批，但 ChatGPT 客户端自身可能有确认措施。Access 邮箱验证不是独立 MFA，保护好邮箱账号，使用强 MFA。OAuth access token 为 10 分钟，refresh grant 最长 24 小时；KV 撤销存在传播延迟。生产端点建议先 L1 测试 list_servers 和 server_health，实际 OAuth 登录、SSH 目标和 root 运维需本人验收。非 ChatGPT 客户端必须支持 DCR；仅支持 CIMD 的客户端暂不支持。
 
 关闭入口：停两个新增服务（保留原安装），Cloudflare 禁用 Worker / 删除路由及 Access Service Token、轮换 Tunnel token，撤销对应 OAuth grants；L5 完整 root 可修改任何系统文件，禁用不撤回已提交操作。若凭据泄露，按 root 凭据泄漏处置。
 
@@ -36,10 +36,13 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 
 模拟 Access JWT/JWKS 后，新增完整 DCR 授权链路测试：授权页面、浏览器 Cookie 绑定、L5 明确授权、PKCE 交换、introspection、受保护资源转发；校验缺失/未知客户端参数和缺失授权 Cookie 时拒绝。不使用真实账户密钥。线上授权失败返回固定 AUTH_ 诊断代码，不公开原始异常、token 或 OAuth 请求内容。
 
-部署端当前使用 **DCR（动态客户端注册）**，不再声明 CIMD 客户端元数据文档支持：生产 Cloudflare 出站读取 ChatGPT CIMD 时曾返回 HTTP 403。此前使用 CIMD 的未完成连接需要移除后重建。OAuth、Access JWT、PKCE S256、回调白名单和网关 introspection 均不变；不通过伪造或绕过 CIMD 校验来处理失败。
+部署端当前使用 **DCR（动态客户端注册）**，不再声明 CIMD 客户端元数据文档支持：生产 Cloudflare 出站读取 ChatGPT CIMD 时曾返回 HTTP 403。此前使用 CIMD 的未完成连接需要移除后重建。Access JWT、PKCE S256 和网关 introspection 均保留；注册回调不再限制为 ChatGPT 域名，但仍强制安全传输并核对客户端的注册回调；不通过伪造或绕过 CIMD 校验来处理失败。
 
 授权确认兼容性：若浏览器没有返还 OAuth Provider 的额外事务 Cookie，Worker 使用 AES-GCM 加密的表单证明（最长 5 分钟、与已验签的完整 Access 应用 JWT 绑定），并将原库生成的绑定凭据传给 OAuth Provider 做事务验证。必须保持同一 Access 登录会话、匹配 Origin，库仍消费授权事务。部署另需独立 Worker Secret `CONSENT_SEAL_KEY`，生成 32 字节随机数的 64 位十六进制编码；不复用 introspection/Service Auth 密钥，无需传到 VPS。模拟测试覆盖缺失/篡改证明、跨登录会话、跨站 POST、不同 handle、重放，均拒绝；正确会话无浏览器 Cookie 时通过。真实 Cloudflare Access/ChatGPT 登录仍需验收。
 
 授权页使用 `Referrer-Policy: same-origin` 和明确的同源 `/authorize` POST action。普通 HTML 表单在 no-referrer 下可能生成 Origin:null；修正页面策略，而不是放宽 Origin 检查。跨源和 null Origin 仍拒绝。
 
-浏览器回调：CSP 的 form-action 除同源外仅允许已受回调检查保护的 https://chatgpt.com；POST 确认返回 303。Chromium 会对表单重定向应用 form-action，旧版仅 self 时能够消费授权事务但会在浏览器阻断 ChatGPT 回调。实际 Chromium 双回环来源测试（`python3 test-browser-csp.py`，需要 Playwright Chromium，可设 CHROMIUM_PATH）复现旧策略拦截并确认新策略完成回调。
+浏览器回调：CSP 的 form-action 除同源外仅允许已经过注册回调校验的当前客户端回调 origin，不使用通配符；POST 确认返回 303。Chromium 会对表单重定向应用 form-action，旧版仅 self 时能够消费授权事务但会在浏览器阻断 ChatGPT 回调。实际 Chromium 双回环来源测试（`python3 test-browser-csp.py`，需要 Playwright Chromium，可设 CHROMIUM_PATH）复现旧策略拦截并确认新策略完成回调。
+
+
+通用客户端回归测试覆盖 ChatGPT、独立 HTTPS 客户端、带查询参数的注册回调和本地回环回调；保留 L1 默认、显式 L5 授权，拒绝不安全/不匹配回调、错误 PKCE、错误 resource、未登录、篡改/重放授权和跨源表单。

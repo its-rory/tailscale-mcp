@@ -13,11 +13,18 @@ function ctEqual(a,b) {
   let n=0; for(let i=0;i<a.length;i++) n |= a.charCodeAt(i)^b.charCodeAt(i);
   return n===0;
 }
+// The OAuth provider validates the requested callback against the registered client
+// before we apply this transport/CSP policy. Do not use unverified client names as identity.
 function redirectAllowed(uri) {
   try {
+    if(typeof uri!=="string" || uri!==uri.trim() || uri.length>4096 ||
+       /[\x00-\x20\x7f-\x9f\\]/.test(uri) || uri.includes("#"))return false;
     const u=new URL(uri);
-    return u.origin==="https://chatgpt.com" && !u.username && !u.password && !u.hash && !u.search &&
-      (u.pathname==="/connector_platform_oauth_redirect" || /^\/connector\/oauth\/[A-Za-z0-9_-]{1,200}$/.test(u.pathname));
+    if(u.username || u.password || !u.hostname)return false;
+    // Require a safe serialized host so the validated origin can be used as one CSP source.
+    if(!/^[a-z0-9.-]+$/i.test(u.hostname)&&!/^\[[a-f0-9:.]+\]$/i.test(u.hostname))return false;
+    const loopback=u.hostname==="localhost" || /^127(?:\.\d{1,3}){3}$/.test(u.hostname) || u.hostname==="[::1]";
+    return u.protocol==="https:" || (u.protocol==="http:"&&loopback);
   } catch {return false;}
 }
 function ready(env) {
@@ -132,9 +139,9 @@ async function authorize(req,env,sys){
   try{
     if(req.method==="GET"){
       const incomingClient=new URL(req.url).searchParams.get("client_id");
-      if(incomingClient?.startsWith("https://"))return reply("AUTH_DCR_REQUIRED: 此服务已改为动态客户端注册（DCR）。请移除之前未完成的 ChatGPT MCP 连接，重新添加并选择 DCR/OAuth 自动注册。",400);
+      if(incomingClient?.startsWith("https://"))return reply("AUTH_DCR_REQUIRED: 此服务已改为动态客户端注册（DCR）。请移除之前未完成的 MCP 连接，重新添加并选择 DCR/OAuth 自动注册。",400);
       const ar=await oauth.parseAuthRequest(req);
-      if(!redirectAllowed(ar.redirectUri)||ar.responseType!=="code"||ar.codeChallengeMethod!=="S256"||!ar.codeChallenge||ar.resource!==sys.resource)return reply("Only ChatGPT OAuth with S256 allowed",400);
+      if(!redirectAllowed(ar.redirectUri)||ar.responseType!=="code"||ar.codeChallengeMethod!=="S256"||!ar.codeChallenge||ar.resource!==sys.resource)return reply("OAuth authorization code with PKCE S256 and a registered HTTPS or loopback callback is required",400);
       stage="consent-page";
       const d=await oauth.describeConsent(ar);
       const c=await oauth.beginConsent(ar);
@@ -145,11 +152,12 @@ async function authorize(req,env,sys){
       // Referer on the cross-origin OAuth callback.
       c.headers.set("Referrer-Policy","same-origin");
       c.headers.set("Content-Type","text/html; charset=utf-8");c.headers.set("Cache-Control","no-store");
-      // Chromium/Safari may apply form-action to redirects too. The form
-      // itself posts only to /authorize; the only external return origin
-      // allowed is the same ChatGPT origin checked by redirectAllowed().
-      c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self' https://chatgpt.com; base-uri 'none'");
-      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
+      // Chromium/Safari may apply form-action to redirects. Permit only the
+      // exact origin of the callback already checked against DCR metadata by
+      // parseAuthRequest() and against the secure-transport policy above.
+      const callbackOrigin=new URL(ar.redirectUri).origin;
+      c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self' "+callbackOrigin+"; base-uri 'none'");
+      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册；客户端名称与身份未经独立验证")+'</p><p>回调：'+escape(new URL(ar.redirectUri).origin+new URL(ar.redirectUri).pathname)+'</p><p>仅授权你认识并信任的客户端，请核对回调地址。动态注册本身不证明客户端身份。</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
       return new Response(html,{headers:c.headers});
     }
     if(req.method!=="POST")return reply("Method not allowed",405);
@@ -158,7 +166,7 @@ async function authorize(req,env,sys){
     const form=await req.formData(),handle=form.get("handle");
     if(typeof handle!=="string"||handle.length>512)return reply("Invalid authorization",400);
     const binding=await openConsent(env,session,handle,form.get("proof"));
-    if(!binding)return reply("AUTH_CONSENT_SESSION: 授权页已过期或 Access 会话发生变化，请从 ChatGPT 重新连接。",403);
+    if(!binding)return reply("AUTH_CONSENT_SESSION: 授权页已过期或 Access 会话发生变化，请从原 MCP 客户端重新连接。",403);
     // Only the decrypted binding, produced by beginConsent in this Worker for
     // the same validated Access session, is passed to the official library.
     // The incoming request body has already been consumed; the library only
@@ -180,20 +188,20 @@ async function authorize(req,env,sys){
   }catch(e){
     // Fixed safe diagnostic messages: never expose request parameters, codes, cookies,
     // tokens or exception details to the browser. Preserve the validated OAuth redirect.
-    if(e instanceof AuthorizationError&&e.redirectTo&&redirectAllowed(new URL(e.redirectTo).origin+new URL(e.redirectTo).pathname))return Response.redirect(e.redirectTo,302);
+    if(e instanceof AuthorizationError&&e.redirectTo&&redirectAllowed(e.redirectTo))return Response.redirect(e.redirectTo,302);
     if(e instanceof CimdFetchError){
       const http=/HTTP ([1-5][0-9]{2})/.exec(e.detail||"");
-      return reply("AUTH_CLIENT_METADATA"+(http?"_HTTP_"+http[1]:"")+": 无法解析客户端元数据，请从 ChatGPT 重新连接。",400);
+      return reply("AUTH_CLIENT_METADATA"+(http?"_HTTP_"+http[1]:"")+": 无法解析客户端元数据，请从原 MCP 客户端重新连接。",400);
     }
     if(e instanceof AuthorizationError){
       const d=e.description||"";
-      if(d==="client_id is required")return reply("AUTH_PARAMETERS_MISSING: 授权请求缺少客户端参数，请从 ChatGPT 重新发起连接，不要直接访问 /authorize。",400);
+      if(d==="client_id is required")return reply("AUTH_PARAMETERS_MISSING: 授权请求缺少客户端参数，请从原 MCP 客户端重新发起连接，不要直接访问 /authorize。",400);
       if(d==="Invalid client_id")return reply("AUTH_CLIENT_UNKNOWN: 客户端未注册或已失效，请删除本次未完成的插件连接并重新添加。",400);
       if(d==="Invalid redirect URI")return reply("AUTH_CALLBACK_INVALID: 客户端回调地址与注册信息不匹配，请重新发起 OAuth。",400);
       if(d.includes("not started in this browser")||d.includes("different browser session"))return reply("AUTH_BROWSER_SESSION: 授权浏览器会话未匹配。请允许本网站 Cookie，并在发起连接的同一浏览器窗口完成授权。",400);
       if(d.includes("expired or was already used"))return reply("AUTH_CONSENT_EXPIRED: 授权请求已过期或已使用，请重新发起连接，不要刷新旧授权页。",400);
       if(d.includes("Approved scopes"))return reply("AUTH_SCOPE_INVALID: 授权作用域无效。",400);
-      return reply("AUTH_"+stage.toUpperCase().replaceAll("-","_")+"_INVALID: 授权请求未通过检查，请从 ChatGPT 重新连接。",400);
+      return reply("AUTH_"+stage.toUpperCase().replaceAll("-","_")+"_INVALID: 授权请求未通过检查，请从原 MCP 客户端重新连接。",400);
     }
     return reply("AUTH_"+stage.toUpperCase().replaceAll("-","_")+"_UNAVAILABLE: 授权服务暂时不可用，请重新发起连接。",503);
   }
@@ -228,3 +236,4 @@ export default {async fetch(req,env,ctx){
   }catch{return reply("Unavailable",503);}
 }};
 export { redirectAllowed, validSecret, ctEqual };
+
