@@ -4,7 +4,7 @@
   "description": "",
   "scripts": {
     "build": "esbuild worker.mjs --bundle --minify --format=esm --platform=browser --target=es2022 --external:cloudflare:workers --outfile=worker.bundle.mjs",
-    "test": "npm run build && node test.mjs"
+    "test": "npm run build && node test.mjs && node test-flow.mjs"
   },
   "keywords": [],
   "author": "",

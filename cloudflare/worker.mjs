@@ -1,4 +1,4 @@
-import { OAuthAuthorizationServer, OAuthResourceServer, AuthorizationError, insufficientScope } from "@cloudflare/workers-oauth-provider";
+import { OAuthAuthorizationServer, OAuthResourceServer, AuthorizationError, CimdFetchError, insufficientScope } from "@cloudflare/workers-oauth-provider";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 const SCOPES = ["mcp:l1","mcp:l2","mcp:l3","mcp:l4","mcp:l5"];
@@ -87,10 +87,12 @@ async function authorize(req,env,sys){
   if(!ready(env))return reply("Gateway not activated",503);
   if(!await identity(req,env))return reply("Cloudflare Access login required",403);
   const oauth=sys.authorization.getOAuthApi(env);
+  let stage=req.method==="GET"?"request":"consent";
   try{
     if(req.method==="GET"){
       const ar=await oauth.parseAuthRequest(req);
       if(!redirectAllowed(ar.redirectUri)||ar.responseType!=="code"||ar.codeChallengeMethod!=="S256"||!ar.codeChallenge||ar.resource!==sys.resource)return reply("Only ChatGPT OAuth with S256 allowed",400);
+      stage="consent-page";
       const d=await oauth.describeConsent(ar);
       const c=await oauth.beginConsent(ar);
       c.headers.set("Content-Type","text/html; charset=utf-8");c.headers.set("Cache-Control","no-store");
@@ -110,11 +112,31 @@ async function authorize(req,env,sys){
     const scope=level==="5"?SCOPES:["mcp:l1"];
     const approved=await oauth.approveConsent(req,handle,{scope});
     if(!redirectAllowed(approved.request.redirectUri)||approved.request.codeChallengeMethod!=="S256"||approved.request.resource!==sys.resource)return reply("Invalid authorization",400);
+    stage="grant";
     const c=await oauth.completeAuthorization({request:approved.request,userId:OWNER,scope,metadata:{},props:{userId:OWNER}});
     approved.headers.set("Location",c.redirectTo);
     approved.headers.set("Cache-Control","no-store");
     return new Response(null,{status:302,headers:approved.headers});
-  }catch(e){if(e instanceof AuthorizationError&&e.redirectTo&&redirectAllowed(new URL(e.redirectTo).origin+new URL(e.redirectTo).pathname))return Response.redirect(e.redirectTo,302);return reply("Authorization failed; restart sign-in",400);}
+  }catch(e){
+    // Fixed safe diagnostic messages: never expose request parameters, codes, cookies,
+    // tokens or exception details to the browser. Preserve the validated OAuth redirect.
+    if(e instanceof AuthorizationError&&e.redirectTo&&redirectAllowed(new URL(e.redirectTo).origin+new URL(e.redirectTo).pathname))return Response.redirect(e.redirectTo,302);
+    if(e instanceof CimdFetchError){
+      const http=/HTTP ([1-5][0-9]{2})/.exec(e.detail||"");
+      return reply("AUTH_CLIENT_METADATA"+(http?"_HTTP_"+http[1]:"")+": 无法解析客户端元数据，请从 ChatGPT 重新连接。",400);
+    }
+    if(e instanceof AuthorizationError){
+      const d=e.description||"";
+      if(d==="client_id is required")return reply("AUTH_PARAMETERS_MISSING: 授权请求缺少客户端参数，请从 ChatGPT 重新发起连接，不要直接访问 /authorize。",400);
+      if(d==="Invalid client_id")return reply("AUTH_CLIENT_UNKNOWN: 客户端未注册或已失效，请删除本次未完成的插件连接并重新添加。",400);
+      if(d==="Invalid redirect URI")return reply("AUTH_CALLBACK_INVALID: 客户端回调地址与注册信息不匹配，请重新发起 OAuth。",400);
+      if(d.includes("not started in this browser")||d.includes("different browser session"))return reply("AUTH_BROWSER_SESSION: 授权浏览器会话未匹配。请允许本网站 Cookie，并在发起连接的同一浏览器窗口完成授权。",400);
+      if(d.includes("expired or was already used"))return reply("AUTH_CONSENT_EXPIRED: 授权请求已过期或已使用，请重新发起连接，不要刷新旧授权页。",400);
+      if(d.includes("Approved scopes"))return reply("AUTH_SCOPE_INVALID: 授权作用域无效。",400);
+      return reply("AUTH_"+stage.toUpperCase().replaceAll("-","_")+"_INVALID: 授权请求未通过检查，请从 ChatGPT 重新连接。",400);
+    }
+    return reply("AUTH_"+stage.toUpperCase().replaceAll("-","_")+"_UNAVAILABLE: 授权服务暂时不可用，请重新发起连接。",503);
+  }
 }
 async function introspect(req,env,sys){
   if(!ready(env))return reply("Gateway not activated",503);

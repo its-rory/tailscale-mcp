@@ -33,3 +33,5 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 ## 测试
 
 `npm ci && npm test`。Miniflare 测试拒绝无凭据请求、失活配置、错误 introspection 凭据、伪造 Bearer、未登录授权，发现元数据及动态注册。尚未在真实 VPS 模拟 root 任务，也未完成实际 ChatGPT OAuth 登录；真实环境需验收。
+
+模拟 Access JWT/JWKS 后，新增完整 DCR/CIMD 授权链路测试：授权页面、浏览器 Cookie 绑定、L5 明确授权、PKCE 交换、introspection、受保护资源转发；校验缺失/未知客户端参数和缺失授权 Cookie 时拒绝。不使用真实账户密钥。线上授权失败返回固定 AUTH_ 诊断代码，不公开原始异常、token 或 OAuth 请求内容。
