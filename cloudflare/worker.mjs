@@ -140,10 +140,13 @@ async function authorize(req,env,sys){
       const c=await oauth.beginConsent(ar);
       const cookie=c.headers.get("Set-Cookie")?.split(";")[0]||"";
       const proof=await sealConsent(env,session,c.handle,cookie);
-      c.headers.set("Referrer-Policy","no-referrer");
+      // no-referrer forces Origin:null on ordinary HTML POST forms. Keep
+      // same-origin POST requests identifiable, while still suppressing
+      // Referer on the cross-origin OAuth callback.
+      c.headers.set("Referrer-Policy","same-origin");
       c.headers.set("Content-Type","text/html; charset=utf-8");c.headers.set("Cache-Control","no-store");
       c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
-      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
+      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
       return new Response(html,{headers:c.headers});
     }
     if(req.method!=="POST")return reply("Method not allowed",405);

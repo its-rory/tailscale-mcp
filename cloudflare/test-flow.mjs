@@ -26,15 +26,16 @@ for(const client of [cid]){
  const verifier=randomBytes(32).toString("base64url"), challenge=createHash("sha256").update(verifier).digest("base64url");
  const qs=new URLSearchParams({client_id:client,redirect_uri:clientDoc.redirect_uris[0],response_type:"code",scope:"mcp:l1",state:"state123",code_challenge:challenge,code_challenge_method:"S256",resource:issuer+"/mcp"});
  let r=await api("/authorize?"+qs,{headers:{"Cf-Access-Jwt-Assertion":jwt},redirect:"manual"});
- const html=await r.text(); console.log("GET",client.startsWith("http")?"CIMD":"DCR",r.status,html.slice(0,90));assert.equal(r.status,200);
+ const html=await r.text(); console.log("GET",client.startsWith("http")?"CIMD":"DCR",r.status,html.slice(0,90));assert.equal(r.status,200);assert.equal(r.headers.get("referrer-policy"),"same-origin");assert.match(html,/<form method="post" action="\/authorize">/);
  const handle=html.match(/name="handle" value="([^"]+)"/)?.[1];assert.ok(handle);
  const cookie=r.headers.get("set-cookie")?.split(";")[0];assert.ok(cookie);
  const proof=html.match(/name="proof" value="([^"]+)"/)?.[1];assert.ok(proof&&!proof.includes(cookie)&&!proof.includes(jwt));
- const post=(assertion,origin,form)=>api("/authorize?"+qs,{method:"POST",headers:{"Cf-Access-Jwt-Assertion":assertion,"Origin":origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({handle,decision:"approve",level:"5",...form}).toString(),redirect:"manual"});
+ const post=(assertion,origin,form)=>api("/authorize",{method:"POST",headers:{"Cf-Access-Jwt-Assertion":assertion,"Origin":origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({handle,decision:"approve",level:"5",...form}).toString(),redirect:"manual"});
  let rejected=await post(jwt,issuer,{});assert.equal(rejected.status,403);assert.match(await rejected.text(),/^AUTH_CONSENT_SESSION/);
  rejected=await post(jwt,issuer,{proof:proof.replace(/^./,proof[0]==="A"?"B":"A")});assert.equal(rejected.status,403);
  rejected=await post(otherJwt,issuer,{proof});assert.equal(rejected.status,403);
  rejected=await post(jwt,"https://other.example.test",{proof});assert.equal(rejected.status,403);
+ rejected=await post(jwt,"null",{proof});assert.equal(rejected.status,403);
  rejected=await post(jwt,issuer,{proof,handle:"invalid-handle"});assert.equal(rejected.status,403);
  // Same validated Access session, valid sealed consent, no browser Cookie.
  r=await post(jwt,issuer,{proof});
