@@ -37,3 +37,5 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 模拟 Access JWT/JWKS 后，新增完整 DCR 授权链路测试：授权页面、浏览器 Cookie 绑定、L5 明确授权、PKCE 交换、introspection、受保护资源转发；校验缺失/未知客户端参数和缺失授权 Cookie 时拒绝。不使用真实账户密钥。线上授权失败返回固定 AUTH_ 诊断代码，不公开原始异常、token 或 OAuth 请求内容。
 
 部署端当前使用 **DCR（动态客户端注册）**，不再声明 CIMD 客户端元数据文档支持：生产 Cloudflare 出站读取 ChatGPT CIMD 时曾返回 HTTP 403。此前使用 CIMD 的未完成连接需要移除后重建。OAuth、Access JWT、PKCE S256、回调白名单和网关 introspection 均不变；不通过伪造或绕过 CIMD 校验来处理失败。
+
+授权确认兼容性：若浏览器没有返还 OAuth Provider 的额外事务 Cookie，Worker 使用 AES-GCM 加密的表单证明（最长 5 分钟、与已验签的完整 Access 应用 JWT 绑定），并将原库生成的绑定凭据传给 OAuth Provider 做事务验证。必须保持同一 Access 登录会话、匹配 Origin，库仍消费授权事务。部署另需独立 Worker Secret `CONSENT_SEAL_KEY`，生成 32 字节随机数的 64 位十六进制编码；不复用 introspection/Service Auth 密钥，无需传到 VPS。模拟测试覆盖缺失/篡改证明、跨登录会话、跨站 POST、不同 handle、重放，均拒绝；正确会话无浏览器 Cookie 时通过。真实 Cloudflare Access/ChatGPT 登录仍需验收。

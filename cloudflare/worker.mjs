@@ -73,6 +73,42 @@ function authSystem(env) {
   }
   return cached;
 }
+// Cloudflare Access validates a separate application session on each request.
+// When the browser does not return the OAuth Provider's extra consent cookie,
+// carry that binding in an authenticated encrypted form value instead. The
+// envelope is bound to the *exact verified Access JWT*, not merely to an email.
+const enc=new TextEncoder(), dec=new TextDecoder();
+const b64u=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+function unb64u(s){
+  if(typeof s!=="string"||!s||!/^[-_A-Za-z0-9]+$/.test(s)||s.length>4096)throw Error("Invalid envelope");
+  return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
+}
+async function sealKey(env){
+  if(!validSecret(env.CONSENT_SEAL_KEY))throw Error("Consent key unavailable");
+  const bytes=Uint8Array.from(env.CONSENT_SEAL_KEY.match(/../g),s=>parseInt(s,16));
+  return crypto.subtle.importKey("raw",bytes,"AES-GCM",false,["encrypt","decrypt"]);
+}
+const cookiePattern=/^__Host-[A-Za-z0-9_-]+=[A-Fa-f0-9]{64}$/;
+function consentAAD(env,session){return enc.encode("vps-mcp:consent:v1:"+env.ISSUER+":"+session.binding);}
+async function sealConsent(env,session,handle,cookie){
+  if(!cookiePattern.test(cookie)||typeof handle!=="string"||!handle||handle.length>512)throw Error("Invalid consent binding");
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const expires=Math.min(Math.floor(Date.now()/1000)+300,session.exp);
+  const data=enc.encode(JSON.stringify({handle,cookie,expires}));
+  const sealed=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:consentAAD(env,session)},await sealKey(env),data));
+  return b64u(iv)+"."+b64u(sealed);
+}
+async function openConsent(env,session,handle,envelope){
+  try{
+    if(typeof envelope!=="string"||envelope.length>4096)return null;
+    const parts=envelope.split(".");if(parts.length!==2)return null;
+    const iv=unb64u(parts[0]);if(iv.length!==12)return null;
+    const raw=await crypto.subtle.decrypt({name:"AES-GCM",iv,additionalData:consentAAD(env,session)},await sealKey(env),unb64u(parts[1]));
+    const data=JSON.parse(dec.decode(raw));
+    if(data.handle!==handle||typeof data.cookie!=="string"||!cookiePattern.test(data.cookie)||!Number.isInteger(data.expires)||data.expires<Math.floor(Date.now()/1000)||data.expires>session.exp)return null;
+    return data.cookie;
+  }catch{return null;}
+}
 let jwks, jwksIssuer;
 async function identity(req,env){
   try{
@@ -82,12 +118,15 @@ async function identity(req,env){
       jwks=createRemoteJWKSet(new URL(env.ACCESS_ISSUER+"/cdn-cgi/access/certs"));jwksIssuer=env.ACCESS_ISSUER;
     }
     const {payload}=await jwtVerify(token,jwks,{issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUD,algorithms:["RS256"],requiredClaims:["exp","iat","sub","email"]});
-    return typeof payload.email==="string"&&payload.email.toLowerCase()===env.OWNER_EMAIL.toLowerCase();
+    if(typeof payload.email!=="string"||payload.email.toLowerCase()!==env.OWNER_EMAIL.toLowerCase()||!Number.isInteger(payload.exp))return false;
+    return {binding:b64u(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(token)))),exp:payload.exp};
   }catch{return false;}
 }
 async function authorize(req,env,sys){
   if(!ready(env))return reply("Gateway not activated",503);
-  if(!await identity(req,env))return reply("Cloudflare Access login required",403);
+  const session=await identity(req,env);
+  if(!session)return reply("Cloudflare Access login required",403);
+  if(!validSecret(env.CONSENT_SEAL_KEY))return reply("AUTH_CONSENT_KEY_UNAVAILABLE: 授权服务尚未就绪。",503);
   const oauth=sys.authorization.getOAuthApi(env);
   let stage=req.method==="GET"?"request":"consent";
   try{
@@ -99,9 +138,12 @@ async function authorize(req,env,sys){
       stage="consent-page";
       const d=await oauth.describeConsent(ar);
       const c=await oauth.beginConsent(ar);
+      const cookie=c.headers.get("Set-Cookie")?.split(";")[0]||"";
+      const proof=await sealConsent(env,session,c.handle,cookie);
+      c.headers.set("Referrer-Policy","no-referrer");
       c.headers.set("Content-Type","text/html; charset=utf-8");c.headers.set("Cache-Control","no-store");
       c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
-      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
+      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册，名称未经验证")+'</p><p>回调：'+escape(d.redirectHost)+'</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
       return new Response(html,{headers:c.headers});
     }
     if(req.method!=="POST")return reply("Method not allowed",405);
@@ -109,12 +151,19 @@ async function authorize(req,env,sys){
     if(!(req.headers.get("Content-Type")||"").startsWith("application/x-www-form-urlencoded"))return reply("Invalid form",400);
     const form=await req.formData(),handle=form.get("handle");
     if(typeof handle!=="string"||handle.length>512)return reply("Invalid authorization",400);
+    const binding=await openConsent(env,session,handle,form.get("proof"));
+    if(!binding)return reply("AUTH_CONSENT_SESSION: 授权页已过期或 Access 会话发生变化，请从 ChatGPT 重新连接。",403);
+    // Only the decrypted binding, produced by beginConsent in this Worker for
+    // the same validated Access session, is passed to the official library.
+    // The incoming request body has already been consumed; the library only
+    // needs the cookie/header context. Do not copy client cookies or tokens.
+    const consentRequest=new Request(req.url,{method:"POST",headers:{"Cookie":binding,"Origin":env.ISSUER}});
     if(form.get("decision")!=="approve"){
-      const denied=await oauth.denyConsent(req,handle);return new Response(null,{status:302,headers:denied.headers});
+      const denied=await oauth.denyConsent(consentRequest,handle);return new Response(null,{status:302,headers:denied.headers});
     }
     const level=form.get("level");if(level!=="1"&&level!=="5")return reply("Invalid level",400);
     const scope=level==="5"?SCOPES:["mcp:l1"];
-    const approved=await oauth.approveConsent(req,handle,{scope});
+    const approved=await oauth.approveConsent(consentRequest,handle,{scope});
     if(!redirectAllowed(approved.request.redirectUri)||approved.request.codeChallengeMethod!=="S256"||approved.request.resource!==sys.resource)return reply("Invalid authorization",400);
     stage="grant";
     const c=await oauth.completeAuthorization({request:approved.request,userId:OWNER,scope,metadata:{},props:{userId:OWNER}});
