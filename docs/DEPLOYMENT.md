@@ -1,6 +1,6 @@
-# Tailscale MCP Ops v2.2 — 五级权限 VPS 运维网关
+# Tailscale MCP Ops v2.3 — 五级权限 VPS 运维网关
 
-v2.2 按需求将 L5 定义为完整 root 权限：启用后直接以 UID 0、GID 0 执行任意非交互式 Bash 脚本，不再逐次申请或审批，不设命令、路径、服务或网络白名单。L1–L4 的原权限规则不变。为防止升级意外扩大权限，L5 仍须由部署管理员一次性显式开启。保留 SSH 身份认证与审计，不提供交互式 root 终端。本版本是待实机验收的开发交付，不是经过渗透测试的生产产品。v2.0/v2.1 文件不变；安装器不会自动覆盖既有代码。
+v2.3 增加本机 IPv4 回环 OpenSSH 部署，并保留 v2.2 权限规则。L5 定义为完整 root 权限：启用后直接以 UID 0、GID 0 执行任意非交互式 Bash 脚本，不再逐次申请或审批，不设命令、路径、服务或网络白名单。L1–L4 的原权限规则不变。为防止升级意外扩大权限，L5 仍须由部署管理员一次性显式开启。保留 SSH 身份认证与审计，不提供交互式 root 终端。本版本是待实机验收的开发交付，不是经过渗透测试的生产产品。v2.0/v2.1 文件不变；安装器不会自动覆盖既有代码。
 
 ## 1. 架构与权限
 
@@ -10,7 +10,7 @@ ChatGPT / 其他 MCP 客户端
      │ 可选：HTTPS + 外部 OAuth 2.1 发行方（另行配置）
      ▼
 MCP 网关（固定服务器清单 / 身份 + scope + 权限级别）
-     │ Tailscale 私网；目标 SSH 主机密钥钉扎；各角色独立密钥
+     │ 本机 127.0.0.1 或 Tailscale 私网；SSH 主机密钥钉扎；各角色独立密钥
      ▼
        每台目标服务器
        ├── mcp2-l1：只读监控
@@ -58,27 +58,27 @@ L3/L4/L5 均没有直接 root SSH。独立 Unix 账号只可 sudo 调用无参�
 
 ## 2. 前置条件
 
-- 网关、目标为独立 Debian / Ubuntu Linux 机器，目标 systemd + 普通 OpenSSH。默认不支持网关和目标部署在同一台机器（安装目录冲突）；可使用一台独立的小型 VPS/VM 作网关。
+- Debian / Ubuntu Linux，systemd + 普通 OpenSSH。单机支持显式 local 传输，仅允许 127.0.0.1；双机采用独立网关与目标。单机必须已有普通 sshd 在 IPv4 回环端口监听，安装器不变更已有监听或开放新端口。
 - 网关 Python 3.11+，正常的软件包安装网络。目标 Python 3.11+、systemd、sudo（L3/L4/L5）、bubblewrap + util-linux/prlimit（L2 固定任务）、git（L2 Git 任务）。建议先在测试 VPS 操作。保持备用管理员 SSH 或控制台。
-- 加入同一 Tailscale tailnet，检查 `tailscale ip -4`；网关只能连 100.64.0.0/10 中登记的精确目标 IPv4，端口使用目标普通 sshd 实际监听端口，不使用 FRP 外部映射端口。
+- 双机或混合模式的远程目标加入同一 Tailscale tailnet，检查 `tailscale ip -4`；远程网关连接只允许 100.64.0.0/10 中登记的精确目标 IPv4；本机目标仅显式 local 允许 127.0.0.1，端口使用目标普通 sshd 实际监听端口，不使用 FRP 外部映射端口。
 - 若 Tailscale SSH 接管了内网 22 端口，不能用它接入本产品的强制命令。使用已验证的普通 OpenSSH 监听端口。不要给 mcp2-l1 至 mcp2-l5 设置 Tailscale SSH 登录规则、SSH CA 或额外 shell 登录通道；不要直接停用现有管理 SSH。
 - Tailscale 后台对独立网关/目标标签使用最小 grants，仅允许网关到目标的实际 SSH 端口。不覆盖现有策略；宽泛的已有规则可能同时放行，需要检查。参考 https://tailscale.com/docs/reference/examples/grants。
 - 默认 Secure MCP Tunnel 工作方式要求 Platform 组织和 ChatGPT 工作区均允许自定义 MCP 和 Tunnel，不能以 Plus 订阅推定已具备权限。
 
-## 2A. 已有 v2.0 / v2.1 的升级（未部署过则跳过）
+## 2A. 已有 v2.0 / v2.1 / v2.2 的升级（未部署过则跳过）
 
-v2.2 使用与 v2.0/v2.1 相同的安装路径、角色前缀和 SSH 协议，便于保留配置与密钥；新包不是覆盖已有服务的自动更新脚本。尚未部署时直接使用第 3 节。已部署时，应由管理员在维护窗口操作：
+v2.3 使用与 v2.0/v2.1/v2.2 相同的安装路径、角色前缀和 SSH 协议，便于保留配置与密钥；新包不是覆盖已有服务的自动更新脚本。尚未部署时使用一键安装向导。已经部署 v2.2 的远程目标配置不必添加 transport 字段（默认 tailscale）。不自动将现有双机迁移为单机，也不覆盖已有账号/密钥/配置。已部署时，应由管理员在维护窗口操作：
 
 1. 停止 & 断开网关服务和前台 Tunnel，确保没有新工具调用；通过原目标审批终端撤销旧 pending/approved 请求并核查进行中任务。旧审批因策略摘要变化而失效；旧 L5 审批协议被彻底禁止执行，不能重放。
 2. 在网关与每个目标分别备份现有源代码、配置、root-only 审批数据库与审计、systemd 配置及现有密钥（备份文件必须保密）。保持备用独立管理员连接。
-3. 解压 v2.2 包，在每台目标的包目录使用管理员权限安装经核验的四个新版文件，保留原配置、账号、SSH 密钥、sudoers 和数据库：
+3. 解压 v2.3 包，在每台目标的包目录使用管理员权限安装经核验的四个新版文件，保留原配置、账号、SSH 密钥、sudoers 和数据库：
 
 ```bash
 sudo install -m 0644 -o root -g root common.py workspace.py /usr/local/libexec/tailscale-mcp-v2/
 sudo install -m 0755 -o root -g root target.py approvals.py /usr/local/libexec/tailscale-mcp-v2/
 ```
 
-在网关的 v2.2 包目录，仅更新代码和密钥生成工具，保留 venv（依赖未变）和 gateway.json：
+在网关的 v2.3 包目录，仅更新代码和密钥生成工具，保留 venv（依赖未变）和 gateway.json：
 
 ```bash
 sudo install -m 0644 -o root -g root common.py gateway.py oauth_support.py requirements.txt /opt/tailscale-mcp-v2/
@@ -87,9 +87,9 @@ sudo install -m 0755 -o root -g root new-gateway-key.sh /opt/tailscale-mcp-v2/
 
 4. 先保持 L5 禁用，重启网关并重新检查 L1–L4、SSH 强制命令和现有审批功能；实际验收通过后再按 7A 启用 L5。旧配置即使有 allow_root_exec=true，也不会自动启用免审批 root；只有新的 allow_root_exec_without_approval=true 才授权。更新后需刷新 ChatGPT 工具列表，旧 propose_root_command 工具已移除。若需回退，应先撤销 L5 授权、停止并检查 L5 job、确保系统未被 root 脚本修改，再由管理员使用维护前备份恢复代码和配置。不要将回退代码等同于回滚 root 变更。
 
-## 3. 安装网关
+## 3. 安装网关（双机模式手动步骤）
 
-将 ZIP 上传到独立网关并解压，进入 tailscale-mcp-v2.2 目录。
+将 ZIP 上传到独立网关并解压，进入解压后的项目目录。
 
 ```bash
 sudo apt-get update
@@ -111,6 +111,29 @@ tailscale ip -4
 ```
 
 这些命令输出公钥。把每级对应公钥通过现有可信管理员渠道复制到目标的文件中（例如 /tmp/vps-1-l1.pub）。**私钥只在网关，不能复制到目标或发到聊天。** 不用 root 私钥。不要为未启用的能力生成或安装密钥。
+
+## 3A. 单机与混合模式
+
+**新安装只需在一台 VPS 运行 `sudo bash install.sh local`。** 安装器先检查普通 OpenSSH 回环监听，再安装网关和目标角色。目标 SSH 公钥以 `from="127.0.0.1"` + forced command 方式授权；使用已有 SSH 服务，不开启新的端口。独立角色的家目录、程序目录和目标策略仍由 root 所有，网关私钥留在网关专用账户。共享 /etc/tailscale-mcp-v2 中的网关配置与目标策略使用不同文件，不覆盖现有部署。
+
+单机目标 gateway.json 示例（与现有 JSON 的 targets 对象合并，不覆盖其他配置）：
+
+```json
+"localhost-vps": {
+  "transport": "local",
+  "address": "127.0.0.1",
+  "port": 22,
+  "keys": {"1": "/var/lib/mcp2-gateway/.ssh/localhost-vps-l1"}
+}
+```
+
+本机目标必须显式指定 transport=local 且地址为精确的 127.0.0.1；未指定 transport 的旧配置默认为 tailscale，远程目标不能使用公网 IP、其他私网地址或任意主机名。单机端口以已有普通 OpenSSH 实际端口为准；若仅监听其他网络地址，先由管理员核验现有 sshd 配置。本安装器不会自动修改该配置。
+
+已有网关如果需要增加本机角色，必须先停网关服务、备份，并由管理员核验没有已有目标角色、target-policy 或部分安装。按第 3 节的密钥工具生成新别名的各级独立公钥，再使用 `sudo bash install-target.sh --local 127.0.0.1 LEVEL /absolute/path/to/key.pub`（本机）逐级安装；本机目标以 root 所有的 /var/lib/tailscale-mcp-v2/local-mode 标记，本机和远程来源角色不能混装在同一个目标安装中。网关 known_hosts 添加经过可信本机控制台验证的 Ed25519 主机公钥，使用上面的配置片段并调整主体 targets 清单。按第 5、7、7A 节实际验收。未明确授权不得扩大主体 max_level。
+
+混合模式：单机网关也能连接其他 VPS。为每台远程服务器另生成独立角色密钥（第 3 节），将公钥安装到远程服务器（第 4 节），验证并追加其 host key（第 5 节），向 gateway.json 的 targets 增加一个 Tailscale 地址配置，同时在授权主体的 targets 中显式添加别名。保留原有本机 target；不用重复执行首次安装向导。该多目标操作是手动配置，不自动逐步扩大其他目标权限。更改配置前停止网关并备份；逐个验证后重启对应服务。
+
+**单机安全影响**：L5 是完整 root 权限，能够修改同机网关、审计或读取其他远程主机的私钥。拥有本机 L5 的主体可能间接控制该网关管理的所有服务器。生产关键服务器建议使用专用独立网关、分离密钥和信任域。L1–L4 的单机指令仍经过同一强制命令和目标 broker，不允许任意 shell。
 
 ## 4. 安装目标角色
 
@@ -368,6 +391,6 @@ sudo journalctl -u mcp2-REQUEST_ID.service --no-pager
 
 ## 11. 验证结果
 
-运行 `python3 -m unittest discover -s tests -v`，详见 TEST-RESULTS.txt。本地验证包含 MCP stdio 真握手/工具发现、HTTP 无认证 401 与资源元数据、模拟 OAuth introspection / 身份范围、拒绝命令注入、非 Tailscale 地址、文件路径穿越 / symlink / hardlink、哈希冲突和并发编辑、审批身份绑定、策略变化、过期、重复与并发消费、输出/超时限制。没有执行真实 root 运维动作。本地测试覆盖 L5 直接提交且无批准记录、新开关默认关闭、旧开关不能自动启用、跨角色权限/作用域拒绝、旧 L5 审批协议被拒绝、精确脚本字节、独立密钥与 systemd root 参数、查询身份绑定、关闭开关阻止新的命令。
+运行 `python3 -m unittest discover -s tests -v`，详见项目 tests 目录。本地验证包含 MCP stdio 真握手/工具发现、HTTP 无认证 401 与资源元数据、模拟 OAuth introspection / 身份范围、拒绝命令注入、非 Tailscale 地址、文件路径穿越 / symlink / hardlink、哈希冲突和并发编辑、审批身份绑定、策略变化、过期、重复与并发消费、输出/超时限制。新增 16 项单机与多目标测试，验证显式回环、拒绝非法地址、独立密钥、单机向导无 Tailscale 依赖、失败不激活配置及 L5、本机和远程混合路由。合计 55 项本地测试通过。没有执行真实 root 运维动作。本地测试覆盖 L5 直接提交且无批准记录、新开关默认关闭、旧开关不能自动启用、跨角色权限/作用域拒绝、旧 L5 审批协议被拒绝、精确脚本字节、独立密钥与 systemd root 参数、查询身份绑定、关闭开关阻止新的命令。
 
 未完成：真实 VPS 上的 OpenSSH forced-command、sudoers 生效、systemd 任务、Bubblewrap 可用性、真实 OAuth IdP、Secure MCP Tunnel 和 ChatGPT 端到端验证。当前本地环境禁止建立 Bubblewrap 网络 namespace，不能宣称沙箱已实测通过；本版本任务会在沙箱不可用时失败，不会执行未隔离命令。MCP SDK 1.29.0 在测试中有 Pydantic 的 lifespan 字段非致命警告，握手和 HTTP 验证通过。该版本需先在非关键测试 VPS，从 L1 起逐级验收，再考虑生产部署。 
