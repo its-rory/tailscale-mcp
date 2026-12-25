@@ -7,7 +7,7 @@
 - 创建独立 Worker 与 KV namespace；用 `npm ci && npm run build` 生成 `worker.bundle.mjs`。使用模块 Worker 部署，启用 `nodejs_compat` 和 `global_fetch_strictly_public`（后者用于 OAuth CIMD）。为 Worker 指定独立 HTTPS 自定义域名；禁用 workers.dev 与预览 URL。
 - 公共变量：`ISSUER`（Worker HTTPS origin，不带 /mcp）、`ORIGIN`（独立 Tunnel origin，不带 /mcp）、`ACCESS_ISSUER`（Cloudflare Access team HTTPS issuer）、`ACCESS_AUD`（仅 /authorize 登录应用 audience tag）、`OWNER_EMAIL`（唯一允许的邮箱）、`ENABLED=yes`。KV 绑定名 `OAUTH_KV`。
 - Zero Trust Access：只保护 Worker 自定义域名的精确 `/authorize` 路径，且只允许个人指定邮箱；登录由 Access 执行。不能将 MCP discovery 或 token endpoint 一并交互式保护。Worker 还独立校验 Access 的 RS256 JWT issuer、audience、exp 和邮箱。
-- 创建独立 Tunnel，origin ingress 指向 `http://127.0.0.1:8787`；设置 httpHostHeader 为该 origin 主机名，启用 Access JWT 校验（required=true、正确 teamName、origin app audience）。最后一条 ingress 必须为 http_status:404。为 ingress hostname 配置代理 CNAME 指向 Tunnel。
+- 创建独立 Tunnel，origin ingress 指向 `http://127.0.0.1:18787`（默认，可指定其它未占用回环端口）；设置 httpHostHeader 为该 origin 主机名，启用 Access JWT 校验（required=true、正确 teamName、origin app audience）。最后一条 ingress 必须为 http_status:404。为 ingress hostname 配置代理 CNAME 指向 Tunnel。
 - 独立 origin Access 应用只允许这一个 Worker 的 Service Auth token（不要设 Bypass 或 Anyone），将 client ID / secret 分别加为 Worker Secrets `CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`。不得写入代码或 Git。
 - 暂时不设置 `INTROSPECTION_SECRET`；未配置时授权、注册、introspection 都拒绝请求。VPS 向导生成该共享 secret，用户只在 Worker Secrets 界面填入。不得写入 Git 或转发到聊天。
 - 使用官方包版本锁；不复用其它 MCP 的凭据、KV、Access 应用或 Tunnel。
@@ -17,12 +17,12 @@
 本脚本仅用于已经通过 v2.3 安装向导完成配置的 Debian/Ubuntu 网关。需要已有 cloudflared 2025.4.0+（[官方安装指南](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/)），systemd 及可访问 Worker 的出站 HTTPS。先查看脚本再执行：
 
 ```bash
-sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.example.com
+sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.example.com 18787
 ```
 
 向导要求确认 OAuth 权限上限，最多是现有 private 配置的上限；选择 5 需明确输入 ENABLE ROOT。生成随机的独立 introspection secret，将它保存为 Worker Secret，先验收正确和错误的认证请求，再输入新 Tunnel token（隐藏输入）。不要复制 token 到聊天、公开仓库或命令行参数。
 
-向导创建独立的 `cloudflare-gateway.json` 和两个 systemd unit（`tailscale-mcp-cloudflare.service` / `tailscale-mcp-cloudflared.service`）；既有 gateway.json、SSH、Tailscale 不修改。启动时检查 MCP 仅监听 127.0.0.1:8787 且匿名请求返回 401；如果启动失败会清理本次新增的本地配置，不会删除原安装。Worker Secret 需在 Cloudflare 侧自行清理或轮换。Tunnel token 存储 root-only，通过 systemd LoadCredential 读取。
+向导验证已发布 v2.3 的 gateway.py 完整性后，仅为 Cloudflare 生成独立的 `gateway-cloudflare.py`（改变监听端口）、`cloudflare-gateway.json` 和两个 systemd unit（`tailscale-mcp-cloudflare.service` / `tailscale-mcp-cloudflared.service`）；既有 gateway.json、SSH、Tailscale 不修改。启动时检查 MCP 仅监听 127.0.0.1:18787（或指定的端口）且匿名请求返回 401；如果启动失败会清理本次新增的本地配置，不会删除原安装。Worker Secret 需在 Cloudflare 侧自行清理或轮换。Tunnel token 存储 root-only，通过 systemd LoadCredential 读取。
 
 ## ChatGPT
 

@@ -4,9 +4,11 @@ set -euo pipefail
 umask 077
 fail(){ printf '停止：%s\n' "$*" >&2; exit 1; }
 [[ $(id -u) == 0 && -t 0 ]] || fail "请在网关 VPS 的交互式 root 终端执行。"
-[[ $# == 2 ]] || fail "用法: bash connect-vps.sh https://<worker-host> https://<origin-host>"
+[[ $# == 2 || $# == 3 ]] || fail "用法: bash connect-vps.sh https://<worker-host> https://<origin-host> [回环端口，默认18787]"
 issuer=$1
 origin=$2
+port=${3:-18787}
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port >= 1024 && port <= 65535)) || fail "回环端口必须为 1024–65535 的十进制整数。"
 [[ $issuer =~ ^https://[a-z0-9][a-z0-9.-]+[a-z0-9]$ && $origin =~ ^https://[a-z0-9][a-z0-9.-]+[a-z0-9]$ && $issuer != "$origin" ]] || fail "需要两个不同的 HTTPS 主机名，不可带路径。"
 origin_host=${origin#https://}
 cfgdir=/etc/tailscale-mcp-v2
@@ -17,10 +19,14 @@ tunnel_unit=tailscale-mcp-cloudflared.service
 [[ -x $python && -f $cfgdir/gateway.json && -f $base/gateway.py && -d /run/systemd/system ]] || fail "未找到 v2.3 安装。"
 id mcp2-gateway >/dev/null || fail "缺少网关用户。"
 command -v ss >/dev/null || fail "缺少 ss。"
-for p in "$cfgdir/cloudflare-gateway.json" "$cfgdir/cloudflare-introspection-secret" "$cfgdir/cloudflare-tunnel-token" "/etc/systemd/system/$gateway_unit" "/etc/systemd/system/$tunnel_unit"; do
+for p in "$base/gateway-cloudflare.py" "$cfgdir/cloudflare-gateway.json" "$cfgdir/cloudflare-introspection-secret" "$cfgdir/cloudflare-tunnel-token" "/etc/systemd/system/$gateway_unit" "/etc/systemd/system/$tunnel_unit"; do
   [[ ! -e $p && ! -L $p ]] || fail "已有 Cloudflare 配置 $p；先检查现有部署，不覆盖。"
 done
-[[ -z $(ss -H -lnt 'sport = :8787') ]] || fail "8787 已有监听。"
+[[ -z $(ss -H -lnt "sport = :$port") ]] || fail "$port 已有监听；不要结束现有服务。"
+# Pin the exact published v2.3 source, then use a separate copy for this connector.
+# The previously installed gateway.py and all its existing services remain unchanged.
+echo "79bc7ea644d072b01fc222bf66be20cfe4acf86d1aeb6292229bc016f7fc75ed  $base/gateway.py" | sha256sum -c - || fail "现有 gateway.py 不匹配已发布的 v2.3；为避免覆盖自定义代码，停止。"
+echo "本次 Cloudflare MCP 仅监听 127.0.0.1:$port。请确保专用 Tunnel 的源站端口一致。"
 "$python" - "$cfgdir/gateway.json" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1])); p=d["private"]
@@ -57,12 +63,27 @@ cleanup(){
   if ((rc != 0 && installed)); then
     ((started_tunnel == 0)) || systemctl disable --now "$tunnel_unit" >/dev/null 2>&1 || true
     ((started_gateway == 0)) || systemctl disable --now "$gateway_unit" >/dev/null 2>&1 || true
-    rm -f -- "/etc/systemd/system/$gateway_unit" "/etc/systemd/system/$tunnel_unit" "$cfgdir/cloudflare-gateway.json" "$cfgdir/cloudflare-introspection-secret" "$cfgdir/cloudflare-tunnel-token"
+    rm -f -- "$base/gateway-cloudflare.py" "/etc/systemd/system/$gateway_unit" "/etc/systemd/system/$tunnel_unit" "$cfgdir/cloudflare-gateway.json" "$cfgdir/cloudflare-introspection-secret" "$cfgdir/cloudflare-tunnel-token"
     systemctl daemon-reload || true
   fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+"$python" - "$base/gateway.py" "$tmp/gateway-cloudflare.py" "$port" <<'PYCODE'
+import hashlib,sys
+from pathlib import Path
+src,dest,port=sys.argv[1:]
+data=Path(src).read_bytes()
+if hashlib.sha256(data).hexdigest()!="79bc7ea644d072b01fc222bf66be20cfe4acf86d1aeb6292229bc016f7fc75ed":
+    raise SystemExit("现有 v2.3 gateway.py 内容发生变化；停止。")
+old=b'host="127.0.0.1",port=8787,'
+new=f'host="127.0.0.1",port={int(port)},'.encode()
+if data.count(old)!=1 or not 1024<=int(port)<=65535:
+    raise SystemExit("无法安全设置独立回环端口。")
+patched=data.replace(old,new)
+compile(patched,dest,"exec")
+Path(dest).write_bytes(patched)
+PYCODE
 "$python" - "$tmp/secret" <<'PY'
 import pathlib,secrets,sys
 pathlib.Path(sys.argv[1]).write_text(secrets.token_hex(32))
@@ -108,7 +129,7 @@ User=mcp2-gateway
 Group=mcp2-gateway
 WorkingDirectory=/var/lib/mcp2-gateway
 Environment=HOME=/var/lib/mcp2-gateway
-ExecStart=/opt/tailscale-mcp-v2/venv/bin/python /opt/tailscale-mcp-v2/gateway.py --config /etc/tailscale-mcp-v2/cloudflare-gateway.json --transport oauth-http
+ExecStart=/opt/tailscale-mcp-v2/venv/bin/python /opt/tailscale-mcp-v2/gateway-cloudflare.py --config /etc/tailscale-mcp-v2/cloudflare-gateway.json --transport oauth-http
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -141,6 +162,7 @@ ProtectHome=true
 WantedBy=multi-user.target
 UNIT
 installed=1
+install -o root -g root -m 0644 "$tmp/gateway-cloudflare.py" "$base/gateway-cloudflare.py"
 install -o root -g mcp2-gateway -m 0640 "$tmp/gateway.json" "$cfgdir/cloudflare-gateway.json"
 install -o root -g mcp2-gateway -m 0640 "$tmp/secret" "$cfgdir/cloudflare-introspection-secret"
 install -o root -g root -m 0600 "$tmp/token" "$cfgdir/cloudflare-tunnel-token"
@@ -150,10 +172,10 @@ systemctl daemon-reload
 started_gateway=1
 systemctl enable --now "$gateway_unit"
 for i in {1..15}; do
-  if "$python" - "$origin_host" <<'PY'
+  if "$python" - "$origin_host" "$port" <<'PY'
 import httpx,sys
 try:
-    r=httpx.post("http://127.0.0.1:8787/mcp",headers={"Host":sys.argv[1],"Accept":"application/json, text/event-stream"},json={"jsonrpc":"2.0","id":1,"method":"tools/list"},timeout=2,trust_env=False)
+    r=httpx.post(f"http://127.0.0.1:{int(sys.argv[2])}/mcp",headers={"Host":sys.argv[1],"Accept":"application/json, text/event-stream"},json={"jsonrpc":"2.0","id":1,"method":"tools/list"},timeout=2,trust_env=False)
     sys.exit(0 if r.status_code==401 else 1)
 except httpx.HTTPError: sys.exit(1)
 PY
@@ -161,7 +183,7 @@ PY
   [[ $i != 15 ]] || fail "回环 MCP 未通过 401 检查；自动清理本次新增配置。"
   sleep 1
 done
-[[ $(ss -H -lnt 'sport = :8787' | awk '{print $4}') == "127.0.0.1:8787" ]] || fail "监听范围异常。"
+[[ $(ss -H -lnt "sport = :$port" | awk '{print $4}') == "127.0.0.1:$port" ]] || fail "监听范围异常。"
 started_tunnel=1
 systemctl enable --now "$tunnel_unit"
 sleep 3
