@@ -24,16 +24,17 @@ const cases=[
   {name:"ChatGPT Test",callback:clientDoc.redirect_uris[0],level:"5"},
   {name:"Independent Agent",callback:"https://agent.example.test/oauth/callback?channel=mcp",level:"1"},
   {name:"Another Agent",callback:"https://client.example.test/return",level:"5"},
+  {name:"Google",callback:"https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-test",level:"5",authMethod:"client_secret_post",google:true},
   {name:"Local Desktop Agent",callback:"http://127.0.0.1:38941/callback",application_type:"native",level:"1"}
 ];
 const authHeaders={"Cf-Access-Jwt-Assertion":jwt};
-const register=async (name,callback,application_type)=>api("/oauth/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({client_name:name,redirect_uris:[callback],grant_types:["authorization_code","refresh_token"],response_types:["code"],token_endpoint_auth_method:"none",...(application_type?{application_type}:{})})});
+const register=async (name,callback,application_type,authMethod="none")=>api("/oauth/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({client_name:name,redirect_uris:[callback],grant_types:["authorization_code","refresh_token"],response_types:["code"],token_endpoint_auth_method:authMethod,...(application_type?{application_type}:{})})});
 for (const bad of ["http://remote.example.test/callback","javascript:alert(1)","https://agent.example.test/callback#frag","https://user@agent.example.test/callback"]){
  const r=await register("Invalid client",bad);
  assert.ok(r.status>=400&&r.status<500,"invalid callback unexpectedly registered");
 }
-for(const {name,callback,level,application_type} of cases){
- const rr=await register(name,callback,application_type);assert.equal(rr.status,201);const client=(await rr.json()).client_id;
+for(const {name,callback,level,application_type,authMethod,google} of cases){
+ const rr=await register(name,callback,application_type,authMethod);assert.equal(rr.status,201);const registered=await rr.json();const client=registered.client_id;const confidential=authMethod==="client_secret_post"?{client_secret:registered.client_secret}:{};if(google)assert.ok(registered.client_secret);
  const verifier=randomBytes(32).toString("base64url"), challenge=createHash("sha256").update(verifier).digest("base64url");
  const qs=new URLSearchParams({client_id:client,redirect_uri:callback,response_type:"code",scope:"mcp:l1",state:"state123",code_challenge:challenge,code_challenge_method:"S256",resource:issuer+"/mcp"});
  const noIdentity=await api("/authorize?"+qs,{redirect:"manual"});assert.equal(noIdentity.status,403);
@@ -59,10 +60,16 @@ for(const {name,callback,level,application_type} of cases){
  rejected=await post(jwt,issuer,{proof,handle:"invalid-handle"});assert.equal(rejected.status,403);
  // Same validated Access session, valid sealed consent, no browser Cookie.
  r=await post(jwt,issuer,{proof});
- const loc=r.headers.get("location");console.log("POST",r.status,loc?"redirect":await r.text());assert.equal(r.status,303);
+ let loc=r.headers.get("location");
+ if(google){
+   assert.equal(r.status,200);assert.equal(loc,null);assert.equal(r.headers.get("cache-control"),"no-store");assert.equal(r.headers.get("referrer-policy"),"no-referrer");
+   const html=await r.text();const href=html.match(/id="continue" rel="noreferrer" href="([^"]+)"/)?.[1];assert.ok(href);loc=href.replace(/&#(\d+);/g,(_,n)=>String.fromCharCode(Number(n)));
+   const nonce=html.match(/<script nonce="([^"]+)"/)?.[1];assert.ok(nonce);assert.ok(r.headers.get("content-security-policy").includes("script-src 'nonce-"+nonce+"'"));assert.match(html,/location\.replace/);
+ }else{assert.equal(r.status,303);assert.ok(loc);}
+ console.log("POST",r.status,google?"Google handoff":"redirect");
  const redirect=new URL(loc);assert.equal(redirect.origin,new URL(callback).origin);assert.equal(redirect.pathname,new URL(callback).pathname);const code=redirect.searchParams.get("code");assert.ok(code);assert.equal(redirect.searchParams.get("state"),"state123");
  const replay=await post(jwt,issuer,{proof});assert.equal(replay.status,400);assert.match(await replay.text(),/^AUTH_CONSENT_EXPIRED/);
- r=await api("/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:client,redirect_uri:callback,grant_type:"authorization_code",code,code_verifier:verifier,resource:issuer+"/mcp"}).toString()});
+ r=await api("/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:client,...confidential,redirect_uri:callback,grant_type:"authorization_code",code,code_verifier:verifier,...(google?{}:{resource:issuer+"/mcp"})}).toString()});
  let out=await r.json();console.log("token",r.status,out.error||"success");assert.equal(r.status,200);assert.ok(out.access_token);
  r=await api("/oauth/introspect",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded",authorization:"Basic "+Buffer.from("vps-gateway:"+secret).toString("base64")},body:new URLSearchParams({token:out.access_token}).toString()});let v=await r.json();assert.equal(v.active,true);assert.ok(v.scope.split(" ").includes("mcp:l1"));assert.equal(v.scope.split(" ").includes("mcp:l5"),level==="5");
  r=await api("/mcp",{method:"POST",headers:{"authorization":"Bearer "+out.access_token,"content-type":"application/json"},body:"{}"});console.log("resource",r.status,await r.text());assert.equal(r.status,200);
@@ -76,7 +83,7 @@ for(const {name,callback,level,application_type} of cases){
  assert.equal((await kv.list({prefix:grantKey})).keys[0].expiration,undefined);
  const clientKey="client:"+client;
  assert.equal((await kv.list({prefix:clientKey})).keys[0].expiration,undefined);
- const tokenRequest=body=>api("/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:client,...body}).toString()});
+ const tokenRequest=body=>api("/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:client,...confidential,...body}).toString()});
  r=await tokenRequest({grant_type:"refresh_token",refresh_token:out.refresh_token,resource:issuer+"/mcp"});
  assert.equal(r.status,200);const renewed=await r.json();assert.equal(renewed.expires_in,600);assert.ok(renewed.refresh_token);assert.notEqual(renewed.refresh_token,out.refresh_token);
  assert.equal((await kv.get(grantKey,{type:"json"})).expiresAt,undefined);
