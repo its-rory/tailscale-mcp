@@ -36,7 +36,7 @@ function authSystem(env) {
     const resource=env.ISSUER+"/mcp";
     const authorization = new OAuthAuthorizationServer({
       issuer:env.ISSUER, resources:[resource], defaultResource:resource,
-      scopesSupported:SCOPES, accessTokenTTL:600, refreshTokenTTL:86400,
+      scopesSupported:SCOPES, accessTokenTTL:600, refreshTokenTTL:undefined, clientRegistrationTTL:undefined,
       clientRegistrationEndpoint:"/oauth/register",
       // DCR-only: Cloudflare egress received HTTP 403 fetching ChatGPT's CIMD.
       // Do not bypass metadata validation or hardcode a client document.
@@ -157,7 +157,7 @@ async function authorize(req,env,sys){
       // parseAuthRequest() and against the secure-transport policy above.
       const callbackOrigin=new URL(ar.redirectUri).origin;
       c.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; form-action 'self' "+callbackOrigin+"; base-uri 'none'");
-      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册；客户端名称与身份未经独立验证")+'</p><p>回调：'+escape(new URL(ar.redirectUri).origin+new URL(ar.redirectUri).pathname)+'</p><p>仅授权你认识并信任的客户端，请核对回调地址。动态注册本身不证明客户端身份。</p><p>本次授权有效期最长 24 小时。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
+      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>VPS MCP 授权</title><h1>VPS MCP 授权</h1><p>客户端：'+escape(d.clientName)+'</p><p>客户端域名：'+escape(d.clientDomain||"动态注册；客户端名称与身份未经独立验证")+'</p><p>回调：'+escape(new URL(ar.redirectUri).origin+new URL(ar.redirectUri).pathname)+'</p><p>仅授权你认识并信任的客户端，请核对回调地址。动态注册本身不证明客户端身份。</p><p>本次授权无固定到期时间，可撤销；访问令牌有效期仍为 10 分钟。请保护客户端凭据。L1 只读；L5 等同 root，可以修改或删除整个系统，项目内部不逐次审批。</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="'+escape(c.handle)+'"><input type="hidden" name="proof" value="'+escape(proof)+'"><p><label><input type="radio" name="level" value="1" checked>L1 只读</label></p><p><label><input type="radio" name="level" value="5">L1–L5 完整 root（仅对我本人管理的服务器）</label></p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></form></html>';
       return new Response(html,{headers:c.headers});
     }
     if(req.method!=="POST")return reply("Method not allowed",405);

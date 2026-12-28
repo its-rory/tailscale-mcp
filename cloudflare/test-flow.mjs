@@ -66,6 +66,26 @@ for(const {name,callback,level,application_type} of cases){
  let out=await r.json();console.log("token",r.status,out.error||"success");assert.equal(r.status,200);assert.ok(out.access_token);
  r=await api("/oauth/introspect",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded",authorization:"Basic "+Buffer.from("vps-gateway:"+secret).toString("base64")},body:new URLSearchParams({token:out.access_token}).toString()});let v=await r.json();assert.equal(v.active,true);assert.ok(v.scope.split(" ").includes("mcp:l1"));assert.equal(v.scope.split(" ").includes("mcp:l5"),level==="5");
  r=await api("/mcp",{method:"POST",headers:{"authorization":"Bearer "+out.access_token,"content-type":"application/json"},body:"{}"});console.log("resource",r.status,await r.text());assert.equal(r.status,200);
+ // Long-lived grant and dynamic registration must have no KV expiration.
+ assert.equal(out.expires_in,600);assert.ok(out.refresh_token);
+ const kv=await mf.getKVNamespace("OAUTH_KV");
+ const [userId,grantId]=out.refresh_token.split(":");
+ const grantKey="grant:"+userId+":"+grantId;
+ const grant=await kv.get(grantKey,{type:"json"});assert.ok(grant);
+ assert.equal(grant.expiresAt,undefined);
+ assert.equal((await kv.list({prefix:grantKey})).keys[0].expiration,undefined);
+ const clientKey="client:"+client;
+ assert.equal((await kv.list({prefix:clientKey})).keys[0].expiration,undefined);
+ const tokenRequest=body=>api("/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:client,...body}).toString()});
+ r=await tokenRequest({grant_type:"refresh_token",refresh_token:out.refresh_token,resource:issuer+"/mcp"});
+ assert.equal(r.status,200);const renewed=await r.json();assert.equal(renewed.expires_in,600);assert.ok(renewed.refresh_token);assert.notEqual(renewed.refresh_token,out.refresh_token);
+ assert.equal((await kv.get(grantKey,{type:"json"})).expiresAt,undefined);
+ assert.equal((await kv.list({prefix:grantKey})).keys[0].expiration,undefined);
+ r=await tokenRequest({token:renewed.refresh_token,token_type_hint:"refresh_token"});assert.equal(r.status,200);
+ r=await tokenRequest({grant_type:"refresh_token",refresh_token:renewed.refresh_token,resource:issuer+"/mcp"});assert.equal(r.status,400);
+ r=await api("/mcp",{method:"POST",headers:{"authorization":"Bearer "+renewed.access_token,"content-type":"application/json"},body:"{}"});assert.equal(r.status,401);
+ console.log("permanent grant, registration, refresh rotation and revocation passed",name);
+
 }
 }finally{await mf.dispose()}
 
