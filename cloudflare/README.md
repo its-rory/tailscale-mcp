@@ -42,7 +42,10 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 
 授权页使用 `Referrer-Policy: same-origin` 和明确的同源 `/authorize` POST action。普通 HTML 表单在 no-referrer 下可能生成 Origin:null；修正页面策略，而不是放宽 Origin 检查。跨源和 null Origin 仍拒绝。
 
-浏览器回调：CSP 的 form-action 除同源外仅允许已经过注册回调校验的当前客户端回调 origin，不使用通配符；POST 确认返回 303。Chromium 会对表单重定向应用 form-action，旧版仅 self 时能够消费授权事务但会在浏览器阻断 ChatGPT 回调。实际 Chromium 双回环来源测试（`python3 test-browser-csp.py`，需要 Playwright Chromium，可设 CHROMIUM_PATH）复现旧策略拦截并确认新策略完成回调。
+浏览器回调：CSP 的 form-action 除同源外仅允许已经过注册回调校验的当前客户端回调 origin，不使用通配符；普通客户端 POST 确认返回 303；Google Gemini 的已注册 `oauth-redirect*.googleusercontent.com` 专用回调返回无缓存的确认页，以 nonce 限制的本地脚本自动导航，并提供同一已验证回调的手动链接。这使后续导航不再受原表单 CSP 的限制；不重用已消费的授权事务，也不放宽 PKCE、Access、Origin 或 DCR 检查。Chromium 会对表单重定向应用 form-action，旧版仅 self 时能够消费授权事务但会在浏览器阻断 ChatGPT 回调。实际 Chromium 双回环来源测试（`python3 test-browser-csp.py`，需要 Playwright Chromium，可设 CHROMIUM_PATH）复现旧策略拦截并确认新策略完成回调。
 
 
 通用客户端回归测试覆盖 ChatGPT、独立 HTTPS 客户端、带查询参数的注册回调和本地回环回调；保留 L1 默认、显式 L5 授权，拒绝不安全/不匹配回调、错误 PKCE、错误 resource、未登录、篡改/重放授权和跨源表单。
+
+
+Google 回归用例使用 `client_secret_post` 的保密 DCR 客户端及实际回调路径形状，覆盖授权确认页、未显式传 resource 的授权码交换、资源访问、重放拒绝、refresh token 轮换和撤销。生产 Gemini 客户端仍需实际验收。Worker 的诊断日志只记录固定事件、回调类别、HTTP 状态及白名单 OAuth 错误代码；生产观测设置关闭 invocation logs 和 traces，并启用 URL query string 脱敏，禁止记录授权码、Cookie、请求正文、令牌及密钥。若首次点击后未返回客户端，请点击确认页中的返回链接，不要再次提交已使用的授权表单。
