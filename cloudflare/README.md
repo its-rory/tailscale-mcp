@@ -26,7 +26,7 @@ sudo bash connect-vps.sh https://your-worker.example.com https://your-origin.exa
 
 ## MCP 客户端（ChatGPT、其他兼容 Agent）
 
-在客户端添加远程 MCP：填 HTTPS Worker origin + /mcp，选择 OAuth（DCR 动态客户端注册）。OAuth 授权通过 Access 邮箱登录和授权页面。允许注册客户端的 HTTPS 或 HTTP 回环回调地址（由 OAuth Provider 匹配注册信息），强制授权码模式、PKCE S256 和资源受众匹配。动态注册不验证客户端身份；授权前检查回调地址，仅授权信任的客户端。选择 L1 或明确授予 L1–L5；有效权限仍由 gateway.json 的独立 OAuth 角色决定。L5 在项目内部无逐次审批，但 ChatGPT 客户端自身可能有确认措施。Access 邮箱验证不是独立 MFA，保护好邮箱账号，使用强 MFA。OAuth access token 为 10 分钟，refresh grant 与动态客户端注册无固定到期时间，可撤销；此前签发的限期 grant 不会自动延长，需重新注册并授权一次。KV 撤销存在传播延迟。生产端点建议先 L1 测试 list_servers 和 server_health，实际 OAuth 登录、SSH 目标和 root 运维需本人验收。非 ChatGPT 客户端必须支持 DCR；仅支持 CIMD 的客户端暂不支持。
+在客户端添加远程 MCP：填 HTTPS Worker origin + /mcp，选择 OAuth（DCR 动态客户端注册）。OAuth 授权通过 Access 邮箱登录和授权页面。允许注册客户端的 HTTPS 或 HTTP 回环回调地址（由 OAuth Provider 匹配注册信息），强制授权码模式、PKCE S256 和资源受众匹配。动态注册不验证客户端身份；授权前检查回调地址，仅授权信任的客户端。选择 L1 或明确授予 L1–L5；有效权限仍由 gateway.json 的独立 OAuth 角色决定。L5 在项目内部无逐次审批，但 ChatGPT 客户端自身可能有确认措施。Access 邮箱验证不是独立 MFA，保护好邮箱账号，使用强 MFA。OAuth access token 为 60 分钟，refresh grant 与动态客户端注册无固定到期时间，可撤销；此前签发的限期 grant 不会自动延长，需重新注册并授权一次。KV 撤销存在传播延迟。生产端点建议先 L1 测试 list_servers 和 server_health，实际 OAuth 登录、SSH 目标和 root 运维需本人验收。非 ChatGPT 客户端必须支持 DCR；仅支持 CIMD 的客户端暂不支持。
 
 关闭入口：停两个新增服务（保留原安装），Cloudflare 禁用 Worker / 删除路由及 Access Service Token、轮换 Tunnel token，撤销对应 OAuth grants；L5 完整 root 可修改任何系统文件，禁用不撤回已提交操作。若凭据泄露，按 root 凭据泄漏处置。
 
